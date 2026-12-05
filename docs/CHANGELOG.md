@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-next.2] - 2026-12-05
+
+Pre-release under the npm `next` tag. Dependency security update mirrored from 1.7.4 (12 Dependabot alerts, 9 `npm audit` findings): `ws` `^8.23.1`, `zod` `^4.6.7`, `hono` 4.13.23, `@hono/node-server` 2.1.11, `body-parser` 2.4.0, `fast-uri` 3.1.9, `cross-spawn` 7.1.2, `follow-redirects` 1.16.3; dev `happy-dom` ^21.0.4, `minimatch`, `@typescript-eslint` 8.74.0.
+
+Validation (Linux x64, DuckDB `v2.0.1`): `check:all` 625 passed, 27 skipped; sandbox network, DuckPGQ and sandbox suites 64/64; `stage-npm` 9/9; build; `npm audit` 0 vulnerabilities.
+
 ## [2.0.0-next.1] - 2026-11-25
 
 Pre-release published under the npm `next` tag for host qualification on DuckDB 2.0.1. `latest` stays on 1.7.x.
