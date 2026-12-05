@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.7.4] (2026-12-05)
+
+### Security (dependencies)
+
+- **Runtime floors raised:** `ws` `^8.23.1` (memory-exhaustion DoS via automatic pong responses, GHSA-37g9-w4hg-h9qr) and `zod` `^4.6.7`, so installs of this package resolve patched versions.
+- **Lockfile refresh** for transitive packages flagged by Dependabot and `npm audit`: `hono` 4.13.23, `@hono/node-server` 2.1.11, `body-parser` 2.4.0, `fast-uri` 3.1.9 (via the MCP SDK), `follow-redirects` 1.16.3 (via axios), `cross-spawn` 7.1.2 (Windows only). Fresh installs already resolved these through the SDK's ranges.
+- **Dev only:** `happy-dom` ^21.0.4, `minimatch`, `@typescript-eslint` 8.74.0.
+
+No source change; DuckDB stays on 1.5.6. `npm audit` reports 0 vulnerabilities.
+
 ## [1.7.3] (2026-10-22)
 
 ### Changed
