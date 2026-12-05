@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.4] - 2026-12-05
+
+### Security
+
+- Closes 12 Dependabot alerts (4 high, 7 medium, 1 low) and 9 further `npm audit` findings. Runtime: `ws` `^8.21.3` → `^8.23.1` and `zod` `^4.6.5` → `^4.6.7` (direct, floors raised); `hono` 4.13.13 → 4.13.23, `@hono/node-server` 2.1.1 → 2.1.11, `body-parser` 2.3.0 → 2.4.0, `fast-uri` 3.1.8 → 3.1.9, `cross-spawn` 7.0.6 → 7.1.2 (through `@modelcontextprotocol/sdk`), `follow-redirects` 1.16.1 → 1.16.3 (through `axios`). Dev: `happy-dom` ^20.0.11 → ^21.0.4, `minimatch`, `@typescript-eslint` 8.70.0 → 8.74.0.
+
+### Validation
+
+Linux x64, DuckDB `v1.5.6`: 618 passed, 27 skipped; sandbox-network canary 3/3; `stage-npm` 9/9; build; `npm audit` 0 vulnerabilities at every level. CI green on Node 20 and 22.
+
 ## [1.7.3] - 2026-10-22
 
 ### Changed
