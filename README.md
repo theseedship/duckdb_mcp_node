@@ -3,7 +3,7 @@
 [![npm version](https://badge.fury.io/js/@seed-ship%2Fduckdb-mcp-native.svg)](https://www.npmjs.com/package/@seed-ship/duckdb-mcp-native)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-Native TypeScript implementation of DuckDB MCP (Model Context Protocol) server with federation, graph algorithms, and human-in-the-loop security.
+Native TypeScript implementation of DuckDB MCP (Model Context Protocol) server with attached servers, graph algorithms, and human-in-the-loop security.
 
 **v1.7.5** — Security update: stricter checks when attaching MCP servers, safe JSON loading ([changes and upgrade notes](docs/CHANGELOG.md)). DuckDB is pinned to 1.5.6 (`@duckdb/node-api` `1.5.6-r.2`).
 
@@ -19,11 +19,10 @@ For CLI/MCP configurations using `npx`, select `@seed-ship/duckdb-mcp-native@1.7
 
 ## Features
 
-- **32+ MCP Tools**: SQL queries, schema inspection, CSV/Parquet loading, federation, graph algorithms, process mining, data helpers
+- **32+ MCP Tools**: SQL queries, schema inspection, CSV/Parquet loading, attached servers, graph algorithms, process mining, data helpers
 - **8 Graph Algorithm Tools**: PageRank, eigenvector, community detection, modularity, weighted paths, temporal analysis, period comparison, multi-format export
 - **Layered Security**: production mode disables external access in DuckDB (including local files, HTTP and S3) and gates destructive SQL via HITL elicitation
-- **Federation**: Distributed queries across multiple MCP servers with `mcp://` URIs
-- **Virtual Filesystem**: Direct SQL access via `mcp://` URIs with auto-format detection
+- **Attached servers**: Load resources of other MCP servers into DuckDB tables (stdio, HTTP, WebSocket, TCP)
 - **Transports**: stdio, WebSocket, TCP (HTTP client-side)
 - **Process Mining**: 3 tools for workflow analysis from Parquet files
 - **DuckLake-style Snapshots**: built-in lightweight snapshots + time travel on Parquet files (self-contained emulation; the official `ducklake` extension is separately installable on DuckDB ≥ 1.5.2)
@@ -480,45 +479,23 @@ const handlers = server.getNativeHandlers()
 
 ---
 
-## Virtual Filesystem
-
-Query MCP resources directly in SQL with zero configuration:
-
-```sql
--- Direct access with mcp:// URIs
-SELECT * FROM 'mcp://weather-server/forecast.csv';
-
--- Join across servers
-SELECT g.title, j.priority
-FROM 'mcp://github/issues.json' g
-JOIN 'mcp://jira/tickets.json' j ON g.id = j.github_id;
-
--- Glob patterns
-SELECT COUNT(*) FROM 'mcp://*/logs/2024-*.csv' WHERE level = 'ERROR';
-```
-
-Features: auto-format detection (CSV, JSON, Parquet, Arrow, Excel), intelligent caching, glob patterns.
-
----
-
-## Federation
+## Data from attached servers
 
 ```typescript
-// Attach servers
 await handlers['attach_mcp']({
   url: 'stdio://github-mcp-server', // must be listed in MCP_ALLOWED_SERVERS
   alias: 'github',
 })
 
-// Federated query
-const result = await handlers['federate_query']({
-  sql: `
-    SELECT g.title, s.message
-    FROM 'mcp://github/issues.json' g
-    JOIN 'mcp://slack/messages.json' s ON g.id = s.issue_id
-  `,
+// Load a resource into a table, then query it like any other
+await handlers['create_virtual_table']({
+  table_name: 'issues',
+  resource_uri: 'issues.json',
+  server_alias: 'github',
 })
 ```
+
+Since 1.7.8 the bundled server no longer offers `federate_query` nor `mcp://` addresses in SQL: neither worked there. The federation and virtual filesystem classes remain available as a library, and are experimental.
 
 ---
 
@@ -577,7 +554,7 @@ In either hardened mode, extension auto-install/auto-load and persistent secrets
 
 **S3 compatibility requires trusted SQL and restricted network egress.** `no-local-fs` retains network capabilities and must not be used as network isolation for untrusted SQL, even with configuration locking. Use `strict` when external access must be prohibited.
 
-`strict` intentionally disables external imports/exports and S3. Both hardened modes reject `mcp://` queries before VFS preprocessing: the current VFS imports through local cache files. Other disk-backed imports may also fail. In-memory SQL remains available; integrations needing external data must choose their policy explicitly.
+`strict` intentionally disables external imports/exports and S3. Both hardened modes disable `mcp://` addresses in SQL (library use): they are imported through local cache files. Other disk-backed imports may also fail. In-memory SQL remains available; integrations needing external data must choose their policy explicitly.
 
 The sandbox governs DuckDB operations, not arbitrary Node.js code, independently configured MCP connections, or the behavior of trusted native extensions loaded at startup. Applications embedding the library must explicitly enable `MCP_SECURITY_MODE=production` or `sandbox: 'strict'`; `NODE_ENV=production` alone does not enable protection. The policy is applied by this package's `DuckDBService`: applications supplying their own DuckDB service or connection must enforce their policy on that instance. Importing tool handlers or `ComputeSession` does not harden a caller-owned connection. Work done in Node rather than in DuckDB is outside the engine sandbox; `json_to_parquet` therefore no longer creates missing directories when a sandbox is active.
 
@@ -628,7 +605,7 @@ src/
   filesystem/      # Virtual Filesystem (mcp:// URIs)
   protocol/        # Transport implementations (stdio, WS, TCP, HTTP)
   tools/           # Graph, process, data helper, DuckLake, MotherDuck tools
-  context/         # Multi-tenant space isolation
+  context/         # One schema per space (not a security boundary)
   monitoring/      # Performance metrics
 ```
 
@@ -645,8 +622,7 @@ src/
 | `MCP_BLOCKED_SERVERS`       | private ranges   | Servers that are always refused; replaces the default list                       |
 | `MCP_STDIO_ENV_ALLOWLIST`   | _(empty)_        | Environment variables passed to attached stdio servers                           |
 | `MCP_MAX_QUERY_SIZE`        | `1000000`        | Max SQL query size (chars)                                                       |
-| `MCP_CACHE_DIR`             | system temp dir  | VFS cache directory. Replaced by a private one if other accounts can write to it |
-| `MCP_CACHE_TTL`             | `300000`         | VFS cache TTL (ms)                                                               |
+| `MCP_CACHE_TTL`             | `300`            | How long a resource read from an attached server is reused (seconds)             |
 | `ENABLE_DUCKPGQ`            | `false`          | Enable DuckPGQ extension                                                         |
 | `ENABLE_ONAGER`             | `false`          | Enable Onager graph analytics (opt-in, alpha; needs `ALLOW_UNSIGNED_EXTENSIONS`) |
 | `ONAGER_STRICT_MODE`        | `false`          | Throw instead of warn if Onager fails to load                                    |

@@ -9,6 +9,7 @@
 import { DuckDBService } from '../duckdb/service.js'
 import { logger } from '../utils/logger.js'
 import { escapeString } from '../utils/sql-escape.js'
+import { findObjectQualifiers } from '../utils/sql-statements.js'
 
 /**
  * Configuration for space contexts
@@ -35,8 +36,16 @@ export interface SpaceConfig {
   }
 }
 
+/** Schema that holds the tables of a space. */
+export function getSpaceSchema(spaceId: string): string {
+  return `space_${spaceId.replace(/[^a-zA-Z0-9_]/g, '_')}`
+}
+
 /**
- * Space Context for multi-tenant data isolation
+ * Gives each space its own schema, by rewriting table names in the SQL text.
+ *
+ * This avoids mistakes but is not a security boundary: SQL written by an untrusted
+ * caller can still reach other schemas. To isolate tenants, use one database each.
  * @internal
  */
 export class SpaceContext {
@@ -53,7 +62,7 @@ export class SpaceContext {
       throw new Error('Space ID is required')
     }
     this.spaceId = spaceId
-    this.schema = `space_${spaceId.replace(/[^a-zA-Z0-9_]/g, '_')}`
+    this.schema = getSpaceSchema(spaceId)
     this.tablePrefix = config.tablePrefix || ''
     this.metadata = new Map(Object.entries(config.metadata || {}))
     this.config = config
@@ -110,6 +119,16 @@ export class SpaceContext {
    * This is a simple implementation that can be enhanced
    */
   applyToQuery(sql: string): string {
+    const own = [this.schema, this.ducklakeCatalog].map((name) => name?.toLowerCase())
+    // When the names cannot be told apart, every text that looks like one counts.
+    const lookalike = /(?<!\w)(?:ducklake_)?space_\w+(?=["']?\s*\.)/gi
+    const names = findObjectQualifiers(sql) ?? sql.match(lookalike) ?? []
+    for (const name of names) {
+      if (/^(?:ducklake_)?space_\w+$/i.test(name) && !own.includes(name.toLowerCase())) {
+        throw new Error(`Access to '${name}' is not allowed from space '${this.spaceId}'`)
+      }
+    }
+
     let modifiedSql = sql
 
     // Helper regex fragment: captures table name, optionally with schema prefix (schema.table)

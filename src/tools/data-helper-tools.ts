@@ -249,7 +249,7 @@ export async function handleProfileParquet(
         distinct_count: Number(stats.distinct_count),
         min: stats.min_val,
         max: stats.max_val,
-        avg: stats.avg_val ? Number(stats.avg_val) : undefined,
+        avg: stats.avg_val != null ? Number(stats.avg_val) : undefined,
       })
     }
 
@@ -302,9 +302,10 @@ export async function handleSampleParquet(
 
     switch (method) {
       case 'random':
-        sampleQuery = seed
-          ? `SELECT * FROM read_parquet(${escapeString(url)}) USING SAMPLE ${n} ROWS (seed ${seed})`
-          : `SELECT * FROM read_parquet(${escapeString(url)}) USING SAMPLE ${n} ROWS`
+        sampleQuery =
+          seed !== undefined
+            ? `SELECT * FROM read_parquet(${escapeString(url)}) USING SAMPLE reservoir(${n} ROWS) REPEATABLE (${seed})`
+            : `SELECT * FROM read_parquet(${escapeString(url)}) USING SAMPLE ${n} ROWS`
         break
 
       case 'systematic':
