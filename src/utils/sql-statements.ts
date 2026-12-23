@@ -198,6 +198,23 @@ const AFTER_COLUMN = new Set([
   ...['COLLATE', 'AT', 'AS', 'ASC', 'DESC', 'ORDER'],
 ])
 
+/**
+ * Whether the comma at `comma` ends the list of a WITH clause. DuckDB 2.x accepts
+ * one before the main statement: `WITH x AS (…), DELETE …`.
+ */
+function endsWithClause(tokens: SqlToken[], comma: number): boolean {
+  let depth = 0
+  for (let i = comma - 1; i >= 0; i--) {
+    const { type, text } = tokens[i]
+    if (text === ')') depth++
+    else if (text === '(' && --depth < 0) return false
+    if (depth > 0 || type !== 'word') continue
+    if (text === 'SELECT' || text === 'FROM') return false // a list of columns or tables
+    if (text.includes('WITH')) return true
+  }
+  return false
+}
+
 /** `WITH x AS (DELETE …) SELECT …` and `WITH x AS (…) DELETE …`. */
 function findNestedWrite(tokens: SqlToken[]): string | null {
   // DuckDB only accepts a nested write next to a WITH clause. `includes`, because
@@ -206,8 +223,11 @@ function findNestedWrite(tokens: SqlToken[]): string | null {
 
   for (let i = 1; i < tokens.length - 1; i++) {
     const { type, text } = tokens[i]
-    const afterParenthesis = tokens[i - 1].text === '(' || tokens[i - 1].text === ')'
-    if (!afterParenthesis || type !== 'word' || !NESTED_WRITES.has(text)) continue
+    if (type !== 'word' || !NESTED_WRITES.has(text)) continue
+    const previous = tokens[i - 1].text
+    const startsStatement =
+      previous === '(' || previous === ')' || (previous === ',' && endsWithClause(tokens, i - 1))
+    if (!startsStatement) continue
     // The names of these verbs are also valid column names: (delete IS NOT NULL).
     const next = tokens[i + 1]
     const insertOr = text === 'INSERT' && next.text === 'OR' // INSERT OR REPLACE INTO
@@ -312,7 +332,16 @@ const EXTERNAL_VERBS = ['INSTALL', 'LOAD', 'ATTACH', 'CONNECT', 'REGISTER', 'DES
 const EXTERNAL_OBJECTS = ['EXTENSION', 'EXTENSIONS', 'EXTERNAL']
 
 /** Label of the external access a statement asks for, or null. */
-function classifyExternal(tokens: SqlToken[]): string | null {
+function classifyExternal(statement: SqlToken[]): string | null {
+  // A non-ASCII space stays attached to the words around it: split them again.
+  const tokens = statement.flatMap((token) =>
+    token.type === 'word'
+      ? token.text
+          .split(/[\u0080-\uFFFF]+/)
+          .filter(Boolean)
+          .map((text) => ({ ...token, text }))
+      : [token]
+  )
   let i = 0
   if (tokens[i]?.text === 'EXPLAIN') {
     i++
@@ -320,12 +349,7 @@ function classifyExternal(tokens: SqlToken[]): string | null {
       i = tokens[i].text === '(' ? skipParentheses(tokens, i) : i + 1
     }
   }
-  // A non-ASCII space stays attached to the words around it: split them again.
-  const words: string[] = []
-  for (; i < tokens.length && words.length < 4; i++) {
-    const { type, text } = tokens[i]
-    words.push(...(type === 'word' ? text.split(/[\u0080-\uFFFF]+/).filter(Boolean) : [text]))
-  }
+  const words = tokens.slice(i, i + 4).map((token) => token.text)
   const start = words[0] === 'FORCE' ? 1 : 0 // FORCE INSTALL
   const verb = words[start]
   if (EXTERNAL_VERBS.includes(verb)) return verb

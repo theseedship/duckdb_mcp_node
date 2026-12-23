@@ -5,7 +5,7 @@
 Correct `LEFT JOIN` results and a completed security review of the DuckDB 2.x line. Users of earlier 2.0.0 pre-releases should upgrade.
 
 - **Wrong results:** the two DuckDB 2.0.1 optimizer passes behind duckdb#27641 and duckdb#27652 are turned off by default. Some joins are slower.
-- **Confirmation gate and sandbox filter (security):** both now read SQL text the way DuckDB 2.x does, and the sandbox filter also refuses the statements DuckDB 2.x added to connect to other systems or manage extensions. The confirmation gate of 1.7.x does not have this difference.
+- **Confirmation gate and sandbox filter (security):** both now read SQL text the way DuckDB 2.x does, including the forms of `WITH` that only 2.x accepts, and the sandbox filter also refuses the statements DuckDB 2.x added to connect to other systems or manage extensions. The confirmation gate of 1.7.x does not have this difference.
 - **Engine connector:** `@duckdb/node-api` `2.0.1-r.1` → `2.0.1-r.2` (exact pin). Hosts that use their own `@duckdb/node-api` must move to the same version. Closing a connection while a query runs no longer stops the process.
 
 ## [2.0.0-next.5] (2026-12-23) — pre-release (`npm i @seed-ship/duckdb-mcp-native@next`)

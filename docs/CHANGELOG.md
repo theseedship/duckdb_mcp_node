@@ -16,7 +16,7 @@ Pre-release under the npm `next` tag. DuckDB is unchanged (`v2.0.1`).
 
 ### Security
 
-- The confirmation gate and the sandbox filter share one SQL lexer (`scanSql`), checked against the DuckDB 2.0.1 parser character by character. Text that the engine could split differently asks for a confirmation, and is refused by the sandbox filter when it names a blocked operation. The confirmation gate of 1.7.x, on DuckDB 1.5.6, does not have this difference.
+- The confirmation gate and the sandbox filter share one SQL lexer (`scanSql`), checked against the DuckDB 2.0.1 parser character by character and keyword by keyword. The gate also asks for a confirmation for the writes DuckDB 2.x accepts after a `WITH` list that ends with a comma. Text that the engine could split differently asks for a confirmation, and is refused by the sandbox filter when it names a blocked operation. The confirmation gate of 1.7.x, on DuckDB 1.5.6, does not have these differences.
 - The sandbox filter also refuses `CONNECT`, `CREATE` / `DROP EXTENSION REPOSITORY`, `UPDATE EXTENSIONS`, and `CREATE` / `REGISTER` / `DESTROY EXTERNAL RESOURCE`. In `strict` mode the engine already blocked their file and network access.
 - Review of DuckDB 2.x against the sandbox: 91 statements and functions, new ones included, in `strict` and `no-local-fs`. None wrote a file or reached the network (httpfs not loaded; S3 stays reachable by design in `no-local-fs`).
 
@@ -26,7 +26,7 @@ Pre-release under the npm `next` tag. DuckDB is unchanged (`v2.0.1`).
 
 ### Validation (Linux x64, DuckDB `v2.0.1`)
 
-996 passed, 27 skipped; sandbox network canary 3/3; DuckPGQ and Onager 11/11; `stage-npm` 9/9; `npm audit` 0 vulnerabilities.
+1009 passed, 27 skipped; sandbox network canary 3/3; DuckPGQ and Onager 11/11; `stage-npm` 9/9; `npm audit` 0 vulnerabilities.
 
 ### Known issues
 

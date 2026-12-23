@@ -41,6 +41,9 @@ describe('findDestructiveStatements', () => {
     ['PREPARE p AS DELETE FROM t', 'DELETE'],
     ['EXECUTE p', 'EXECUTE'],
     ['WITH x AS (SELECT 1) DELETE FROM t', 'DELETE'],
+    ['WITH x AS (SELECT 1), DELETE FROM t', 'DELETE'],
+    ['WITH x AS (SELECT 1), y AS (SELECT f(2)), UPDATE t SET a = 1', 'UPDATE'],
+    ['WITH y AS (WITH x AS (SELECT 1), DELETE FROM t RETURNING *) FROM y', 'DELETE'],
     ['WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d', 'DELETE'],
     ['WITH d AS MATERIALIZED (TRUNCATE t) SELECT 1', 'TRUNCATE'],
     ['CREATE TABLE z AS WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d', 'DELETE'],
@@ -58,6 +61,8 @@ describe('findDestructiveStatements', () => {
     "SELECT 'grant', 'DROP TABLE users; --'",
     'SELECT "delete from", updated_at FROM t -- drop table t',
     'SELECT * REPLACE (upper(a) AS a) FROM t',
+    'WITH x AS (SELECT 1) SELECT count(a), delete FROM t',
+    'WITH x AS (SELECT 1), y AS (SELECT 2) SELECT 1',
     'SELECT count(*), sum(update_count) FROM t WHERE (deleted = false)',
     'WITH x AS (SELECT 1) SELECT * FROM x;',
     'SELECT * FROM t WHERE (delete IS NOT NULL) AND (update BETWEEN 1 AND 2)',
@@ -162,10 +167,34 @@ describe('scanSql against the DuckDB parser', () => {
     }
     expect(missed).toEqual([])
   })
+
+  it.each([
+    ['before the main statement', (k: string) => `WITH a AS (SELECT 1) ${k} DELETE FROM t`],
+    ['before the body', (k: string) => `WITH a AS ${k} (DELETE FROM t RETURNING *) FROM a`],
+    ['in the body', (k: string) => `WITH a AS (${k} DELETE FROM t RETURNING *) FROM a`],
+    ['before the statement', (k: string) => `${k} DELETE FROM t`],
+  ])('never misses a write that runs, for any keyword or symbol %s', async (_name, build) => {
+    const keywords = await connection.runAndReadAll('SELECT keyword_name FROM duckdb_keywords()')
+    const symbols = [...'(),;.:[]{}=*+-/%^~!?@#&|<>', '()', '(x)', "'x'", '"x"']
+    const missed: string[] = []
+    for (const word of [...keywords.getRowsJS().map(([name]) => String(name)), ...symbols]) {
+      const sql = build(word)
+      if (findDestructiveStatements(sql).length > 0) continue
+      await connection.run('CREATE OR REPLACE TABLE t AS SELECT 1 AS a')
+      await connection.run(sql).catch(() => undefined) // refused by the engine
+      const rows = (await connection.runAndReadAll('FROM t')).currentRowCount
+      if (rows !== 1) missed.push(sql)
+    }
+    expect(missed).toEqual([])
+  })
 })
 
 describe('findExternalAccess', () => {
   it.each([
+    ['EXPLAIN\u200b ANALYZE LOAD httpfs', 'LOAD'],
+    ['EXPLAIN\u00a0(FORMAT json)\u3000ATTACH ":memory:" AS y', 'ATTACH'],
+    ['EXPLAIN ANALYZE\ufeffINSTALL httpfs', 'INSTALL'],
+    ['\u2003UPDATE\u2003EXTENSIONS', 'UPDATE EXTENSIONS'],
     ['INSTALL httpfs', 'INSTALL'],
     ['FORCE INSTALL httpfs', 'INSTALL'],
     ['INSTALL AND LOAD httpfs', 'INSTALL'],
