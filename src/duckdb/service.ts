@@ -799,7 +799,7 @@ export class DuckDBService {
    * Run `work` in a transaction, on a connection of its own: queries sent to this
    * service in the meantime are neither part of the transaction nor undone with
    * it. Commits when `work` resolves, rolls back when it throws. TEMP tables of
-   * the service are not visible inside. @since v1.7.6
+   * the service are not visible inside. @since v1.7.7
    */
   async transaction<T>(work: (tx: Pick<DuckDBService, 'executeQuery'>) => Promise<T>): Promise<T> {
     const [{ path }] = await this.executeQuery("SELECT current_setting('search_path') AS path")
