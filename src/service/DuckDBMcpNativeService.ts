@@ -4,6 +4,7 @@ import { ResourceMapper } from '../client/ResourceMapper.js'
 import { getDuckDBService } from '../duckdb/service.js'
 import type { ServerConfig, AttachOptions, ServiceStatus } from './types.js'
 import { logger } from '../utils/logger.js'
+import { parseServerUrl } from '../client/server-url.js'
 
 /**
  * Unified service for managing DuckDB MCP servers and clients
@@ -55,7 +56,10 @@ export class DuckDBMcpNativeService {
   }
 
   /**
-   * Attach to an external MCP server and map its resources
+   * Attach to an external MCP server and map its resources.
+   *
+   * Does not apply the server allowlist: do not pass it untrusted URLs
+   * (see MCPClient.attachServer).
    */
   async attachMCP(url: string, alias: string, options?: AttachOptions): Promise<unknown[]> {
     if (this.clients.has(alias)) {
@@ -64,7 +68,7 @@ export class DuckDBMcpNativeService {
 
     // Create and connect client
     const client = new MCPClient()
-    await client.attachServer(url, alias, 'stdio')
+    await client.attachServer(url, alias, parseServerUrl(url).transport)
 
     // Create resource mapper - pass getDuckDBService instead
     const duckdb = await getDuckDBService()
