@@ -5,9 +5,9 @@
 
 Native TypeScript implementation of DuckDB MCP (Model Context Protocol) server with federation, graph algorithms, and human-in-the-loop security.
 
-**v1.7.4** — Dependency security update on DuckDB 1.5.6 (12 Dependabot alerts, `ws` and `zod` floors raised). DuckDB is pinned to 1.5.6 (`@duckdb/node-api` `1.5.6-r.2`).
+**v1.7.5** — Security update: stricter checks when attaching MCP servers, safe JSON loading ([changes and upgrade notes](docs/CHANGELOG.md)). DuckDB is pinned to 1.5.6 (`@duckdb/node-api` `1.5.6-r.2`).
 
-> **Security update:** users of 1.6.2 and earlier should upgrade to 1.7.0 or later (1.7.3 recommended) and enable `MCP_SECURITY_MODE=production` or `MCP_SANDBOX=strict` when SQL can be influenced by untrusted input. Restart the process after updating. Review the [security settings and compatibility changes](#security): strict mode disables external data access, including S3. We thank **Zureno** for reporting this issue through coordinated disclosure.
+> **Security update:** users of 1.6.2 and earlier should upgrade to 1.7.5 and enable `MCP_SECURITY_MODE=production` or `MCP_SANDBOX=strict` when SQL can be influenced by untrusted input. Restart the process after updating. Review the [security settings and compatibility changes](#security): strict mode disables external data access, including S3. We thank **Zureno** for reporting this issue through coordinated disclosure.
 
 ```bash
 npm install @seed-ship/duckdb-mcp-native@1.7.3
@@ -504,7 +504,7 @@ Features: auto-format detection (CSV, JSON, Parquet, Arrow, Excel), intelligent 
 ```typescript
 // Attach servers
 await handlers['attach_mcp']({
-  connectionString: 'stdio://github-mcp-server',
+  url: 'stdio://github-mcp-server', // must be listed in MCP_ALLOWED_SERVERS
   alias: 'github',
 })
 
@@ -581,6 +581,25 @@ The sandbox governs DuckDB operations, not arbitrary Node.js code, independently
 
 > The keyword-based HITL gate below only covers selected destructive DML/DDL/DCL statements. It is not a complete SQL authorization boundary. File/network access is blocked by the production engine sandbox regardless of a HITL confirmation.
 
+### Attaching MCP servers
+
+A `stdio://` server is a local program, so `attach_mcp`, `mcpAttach` and the virtual filesystem's `autoConnect` only accept servers listed in `MCP_ALLOWED_SERVERS` (comma-separated). By default only `localhost` patterns are listed, so real servers must be added.
+
+| Pattern                       | Matches                                            |
+| ----------------------------- | -------------------------------------------------- |
+| `stdio://my-server`           | That command, without arguments                    |
+| `stdio://my-server*`          | That command with any arguments (not `my-server2`) |
+| `stdio://node?args=/srv/a.js` | That command with exactly these arguments          |
+| `https://api.example.com/*`   | That host on the default port, any path            |
+| `http://localhost:*`          | That host, any port and path                       |
+| `https://*.example.com/*`     | Subdomains                                         |
+
+URLs with user information (`scheme://user@host`) are always refused. Avoid `*` after an interpreter or a shell (`stdio://node*`): it lets the caller run any code. `NODE_ENV=development` allows every server, unless `MCP_SECURITY_MODE=production` is set, which also requires HTTPS/WSS for network servers. Host names are not resolved before the check, so it is not a complete SSRF boundary.
+
+Attached stdio servers receive a minimal environment (`PATH`, `HOME`, …). Name the variables they need in `MCP_STDIO_ENV_ALLOWLIST`, for example `GITHUB_TOKEN`; every attached stdio server receives them.
+
+`MCPClient.attachServer`, `DuckDBMcpNativeService.attachMCP` and `FederationManager.registerServer` are programmatic APIs and do not apply the allowlist: do not pass them untrusted URLs.
+
 ### HITL Elicitation
 
 In production mode, destructive operations (DROP, DELETE, ALTER, TRUNCATE, INSERT, UPDATE, GRANT, REVOKE) trigger a confirmation prompt via the MCP SDK's elicitation API:
@@ -620,6 +639,9 @@ src/
 | `MCP_SECURITY_MODE`         | `development`    | `development` / `production`                                                     |
 | `MCP_SANDBOX`               | _(mode-derived)_ | Engine sandbox: `off` / `no-local-fs` / `strict` (overrides the mode default)    |
 | `MCP_ELICIT_TIMEOUT`        | `30000`          | HITL elicitation timeout (ms)                                                    |
+| `MCP_ALLOWED_SERVERS`       | localhost only   | Servers that can be attached ([pattern syntax](#attaching-mcp-servers))          |
+| `MCP_BLOCKED_SERVERS`       | private ranges   | Servers that are always refused; replaces the default list                       |
+| `MCP_STDIO_ENV_ALLOWLIST`   | _(empty)_        | Environment variables passed to attached stdio servers                           |
 | `MCP_MAX_QUERY_SIZE`        | `1000000`        | Max SQL query size (chars)                                                       |
 | `MCP_CACHE_DIR`             | `/tmp/mcp-cache` | VFS cache directory                                                              |
 | `MCP_CACHE_TTL`             | `300000`         | VFS cache TTL (ms)                                                               |

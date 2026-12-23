@@ -87,6 +87,48 @@ describe('DuckDBService', () => {
         { id: '2', value: 'test2' },
       ])
     })
+
+    it('stores non-string values as data, never as SQL', async () => {
+      await service.executeQuery('CREATE TABLE json_victim (a INTEGER)')
+
+      await service.createTableFromJSON('json_values', [
+        { v: ['1); DROP TABLE json_victim; --'] },
+        { v: { toString: 'x', nested: "it's" } },
+        { v: [1, 2] },
+        { v: true },
+        { v: 1.5 },
+        { v: "it's" },
+        { v: null },
+        {},
+      ])
+
+      expect(await service.tableExists('json_victim')).toBe(true)
+      const rows = await service.executeQuery('SELECT v FROM json_values')
+      expect(rows.map((row) => row.v)).toEqual([
+        '["1); DROP TABLE json_victim; --"]',
+        '{"toString":"x","nested":"it\'s"}',
+        '[1,2]',
+        'true',
+        '1.5',
+        "it's",
+        null,
+        null,
+      ])
+    })
+
+    it('replaces an existing table and works in a non-default schema', async () => {
+      await service.executeQuery('CREATE SCHEMA json_schema')
+      await service.executeQuery('USE json_schema')
+      try {
+        await service.createTableFromJSON('json_again', [{ a: 1 }, { a: 2 }])
+        await service.createTableFromJSON('json_again', [{ b: 'x' }])
+        expect(await service.executeQuery('SELECT * FROM json_schema.json_again')).toEqual([
+          { b: 'x' },
+        ])
+      } finally {
+        await service.executeQuery('USE main')
+      }
+    })
   })
 
   describe('error handling', () => {

@@ -1,10 +1,16 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
-import { URL } from 'url'
+import type { URL } from 'url'
 import { HTTPTransport, WebSocketTransport, TCPTransport } from '../protocol/index.js'
 import { SDKTransportAdapter } from '../protocol/sdk-transport-adapter.js'
 import { logger } from '../utils/logger.js'
 import { getMetricsCollector } from '../monitoring/MetricsCollector.js'
+import {
+  getStdioParameters,
+  parseServerUrl,
+  resolveServerTarget,
+  type ServerTransport,
+} from '../client/server-url.js'
 
 /**
  * Represents a pooled connection to an MCP server
@@ -118,15 +124,14 @@ export class MCPConnectionPool {
   ): Promise<PooledConnection> {
     const client = new Client({ name: 'duckdb-mcp-pool', version: '1.0.0' }, { capabilities: {} })
 
-    let actualTransport: 'stdio' | 'http' | 'websocket' | 'tcp' = 'stdio'
     let clientTransport: any
 
-    // Auto-negotiate transport based on URL or preference
-    if (preferredTransport === 'auto') {
-      actualTransport = this.detectTransport(url)
-    } else {
-      actualTransport = preferredTransport
-    }
+    // The URL scheme decides the transport. An unknown scheme is refused, and a
+    // failed network connection never falls back to starting a local command.
+    const actualTransport: ServerTransport = resolveServerTarget(
+      url,
+      preferredTransport === 'auto' ? parseServerUrl(url).transport : preferredTransport
+    ).transport
 
     // Try to connect with retries
     let lastError: Error | undefined
@@ -149,11 +154,6 @@ export class MCPConnectionPool {
         lastError = error as Error
         logger.warn(`Connection attempt ${attempt + 1} failed for ${url}: ${error}`)
 
-        // Try fallback transports on auto mode
-        if (preferredTransport === 'auto' && attempt < this.config.retryAttempts - 1) {
-          actualTransport = this.getNextTransport(actualTransport)
-        }
-
         // Wait before retry
         if (attempt < this.config.retryAttempts - 1) {
           await new Promise((resolve) => setTimeout(resolve, this.config.retryDelay))
@@ -173,26 +173,12 @@ export class MCPConnectionPool {
     url: string,
     transport: 'stdio' | 'http' | 'websocket' | 'tcp'
   ): Promise<any> {
-    const urlParts = new URL(url)
+    const target = resolveServerTarget(url, transport)
+    const urlParts = target.url
 
     switch (transport) {
       case 'stdio': {
-        let command: string
-        if (urlParts.hostname) {
-          command = urlParts.hostname
-        } else {
-          command = urlParts.pathname.startsWith('/')
-            ? urlParts.pathname
-            : urlParts.pathname.slice(1)
-        }
-
-        const args = urlParts.searchParams.get('args')?.split(',') || []
-
-        return new StdioClientTransport({
-          command,
-          args,
-          env: process.env as Record<string, string>,
-        })
+        return new StdioClientTransport(getStdioParameters(target))
       }
 
       case 'http': {
@@ -220,45 +206,6 @@ export class MCPConnectionPool {
   }
 
   /**
-   * Detect transport type from URL
-   */
-  private detectTransport(url: string): 'stdio' | 'http' | 'websocket' | 'tcp' {
-    const protocol = new URL(url).protocol.replace(':', '')
-
-    switch (protocol) {
-      case 'stdio':
-        return 'stdio'
-      case 'http':
-      case 'https':
-        return 'http'
-      case 'ws':
-      case 'wss':
-        return 'websocket'
-      case 'tcp':
-        return 'tcp'
-      default:
-        // Default to stdio for unknown protocols
-        return 'stdio'
-    }
-  }
-
-  /**
-   * Get next transport to try in fallback sequence
-   */
-  private getNextTransport(
-    current: 'stdio' | 'http' | 'websocket' | 'tcp'
-  ): 'stdio' | 'http' | 'websocket' | 'tcp' {
-    const sequence: Array<'stdio' | 'http' | 'websocket' | 'tcp'> = [
-      'stdio',
-      'http',
-      'websocket',
-      'tcp',
-    ]
-    const index = sequence.indexOf(current)
-    return sequence[(index + 1) % sequence.length]
-  }
-
-  /**
    * Extract headers from URL parameters
    */
   private extractHeaders(urlParts: URL): Record<string, string> {
@@ -269,6 +216,15 @@ export class MCPConnectionPool {
       }
     })
     return headers
+  }
+
+  /**
+   * Close every pooled connection to a server URL
+   */
+  async closeConnections(url: string): Promise<void> {
+    for (const [key, connection] of [...this.connections]) {
+      if (connection.url === url) await this.removeConnection(key)
+    }
   }
 
   /**
