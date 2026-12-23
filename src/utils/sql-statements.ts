@@ -349,6 +349,30 @@ export function toReadOnlySubquery(query: string): string {
   return `(${statement.text})`
 }
 
+/** Whether the outermost query already limits its number of rows. */
+function hasRowLimit(tokens: SqlToken[]): boolean {
+  const clauses = new Set<string>()
+  let body: SqlToken[] = []
+  for (let i = 0; i < tokens.length; i++) {
+    const { type, text } = tokens[i]
+    const previous = tokens[i - 1]?.text
+    if (text === '(') {
+      const end = skipParentheses(tokens, i)
+      // The query itself, not the definition of a WITH clause: `AS (…) (SELECT …)`.
+      if (i === 0 || previous === ')') body = tokens.slice(i + 1, end - 1)
+      i = end - 1
+    } else if (type === 'word' && previous !== '.' && previous !== 'AS') {
+      // After a dot or AS, any keyword is a column name.
+      if (text === 'LIMIT') return true
+      if (text === 'FETCH' && ['FIRST', 'NEXT'].includes(tokens[i + 1]?.text)) return true
+      clauses.add(text)
+    }
+  }
+  // DuckDB refuses a second limit outside a query placed in parentheses.
+  const operands = ['SELECT', 'FROM', 'VALUES', 'TABLE', 'UNION', 'INTERSECT', 'EXCEPT']
+  return body.length > 0 && !operands.some((word) => clauses.has(word)) && hasRowLimit(body)
+}
+
 /**
  * Add `LIMIT` to a read query whose outermost level has none. Any other text is
  * returned unchanged.
@@ -359,16 +383,98 @@ export function withRowLimit(sql: string, limit: number): string {
 
   const { tokens, text } = statements[0]
   const verb = tokens.find((token) => token.text !== '(')?.text ?? ''
-  if (!['SELECT', 'FROM', 'WITH', 'VALUES', 'TABLE'].includes(verb) || findNestedWrite(tokens)) {
-    return sql
-  }
+  const reads = ['SELECT', 'FROM', 'WITH', 'VALUES', 'TABLE'].includes(verb)
+  if (!reads || findNestedWrite(tokens) || hasRowLimit(tokens)) return sql
 
-  let depth = 0
-  for (const token of tokens) {
-    if (token.text === '(') depth++
-    else if (token.text === ')') depth--
-    else if (depth === 0 && token.type === 'word' && token.text === 'LIMIT') return sql
-  }
   // On its own line, so that a final `--` comment does not hide it.
   return `${text}\nLIMIT ${limit}`
+}
+
+/** Words followed by the name of a table, or of another object of a schema. */
+const BEFORE_TABLE = new Set([
+  ...['FROM', 'JOIN', 'LATERAL', 'USING', 'INTO', 'UPDATE', 'TABLE', 'VIEW', 'EXISTS', 'ONLY'],
+  ...['DESCRIBE', 'DESC', 'SUMMARIZE', 'SHOW', 'COPY', 'CALL', 'ANALYZE', 'VACUUM'],
+  ...['PIVOT', 'PIVOT_WIDER', 'PIVOT_LONGER', 'UNPIVOT', 'MACRO', 'FUNCTION', 'SEQUENCE', 'TYPE'],
+])
+
+/** Words that end a list of tables: a comma after them separates expressions. */
+const AFTER_TABLES = new Set([
+  ...['SELECT', 'WHERE', 'GROUP', 'HAVING', 'ORDER', 'WINDOW', 'QUALIFY', 'LIMIT', 'OFFSET'],
+  ...['SET', 'VALUES', 'RETURNING', 'UNION', 'INTERSECT', 'EXCEPT'],
+])
+
+/**
+ * Qualifiers of the tables and functions a query names: `s` in `FROM s.t` and
+ * `s.f(…)`, but not the alias in `a.column`. Null when they cannot be known: the
+ * text is ambiguous, or names a table in a string.
+ */
+export function findObjectQualifiers(sql: string): string[] | null {
+  const { statements, ambiguous } = scanSql(sql)
+  if (ambiguous) return null
+
+  const found: string[] = []
+  for (const { tokens } of statements) {
+    const isName = (token?: SqlToken) =>
+      token?.type === 'word' || (token?.type === 'quoted' && sql[token.start] === '"')
+    const nameOf = (token: SqlToken) =>
+      token.type === 'word'
+        ? sql.slice(token.start, token.end)
+        : sql.slice(token.start + 1, token.end - 1).replaceAll('""', '"')
+
+    // `tables`: inside a list of tables. `expected`: the next name is a table.
+    // `query`: false in a function call, where FROM is not a clause: EXTRACT(… FROM …).
+    let level = { tables: false, query: true }
+    let expected = false
+    const outer: (typeof level)[] = []
+
+    for (let i = 0; i < tokens.length; i++) {
+      const { type, text } = tokens[i]
+
+      if (type === 'symbol') {
+        if (text === '(' || text === '[' || text === '{') {
+          outer.push(level)
+          const group: boolean = text === '(' && expected
+          const query = group || READ_VERBS.includes(tokens[i + 1]?.text)
+          level = { tables: group, query: text === '(' && (query || tokens[i + 1]?.text === '(') }
+          expected = group
+        } else if (text === ')' || text === ']' || text === '}') {
+          level = outer.pop() ?? level
+          expected = false
+        } else if (text === ',') {
+          expected = level.tables
+        }
+        continue
+      }
+
+      const isExpression = text === 'FROM' && (!level.query || tokens[i - 1]?.text === 'DISTINCT')
+      if (type === 'word' && !isExpression && tokens[i + 1]?.text !== '.') {
+        if (BEFORE_TABLE.has(text)) {
+          expected = true
+          if (text === 'FROM') level.tables = true
+          continue
+        }
+        if (AFTER_TABLES.has(text)) {
+          expected = false
+          level.tables = false
+          continue
+        }
+      }
+      if (!isName(tokens[i])) {
+        expected = false
+        continue
+      }
+
+      const qualifiers: string[] = []
+      while (tokens[i + 1]?.text === '.' && isName(tokens[i + 2])) {
+        qualifiers.push(nameOf(tokens[i]))
+        i += 2
+      }
+      const isCall = tokens[i + 1]?.text === '('
+      if (isCall && ['query', 'query_table'].includes(nameOf(tokens[i]).toLowerCase())) return null
+      if (expected || isCall) found.push(...qualifiers)
+      // DuckDB also accepts the alias first: FROM alias: table.
+      expected = expected && tokens[i + 1]?.text === ':'
+    }
+  }
+  return found
 }

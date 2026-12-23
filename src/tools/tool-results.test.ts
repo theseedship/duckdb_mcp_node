@@ -49,12 +49,27 @@ describe('row limit', () => {
     "SELECT id, 'LIMIT 5' AS label FROM numbers",
     '(SELECT * FROM numbers) UNION ALL (SELECT * FROM numbers)',
     'FROM numbers',
+    'SELECT n.limit FROM (SELECT id AS "limit" FROM numbers) n',
+    'SELECT id AS limit FROM numbers',
+    '((SELECT * FROM numbers ORDER BY id))',
+    '(SELECT * FROM numbers LIMIT 7) UNION ALL (SELECT * FROM numbers LIMIT 7)',
+    'SELECT DISTINCT ON (id) (SELECT 1 LIMIT 1), id FROM numbers',
+    'WITH n AS (SELECT * FROM numbers LIMIT 40) (SELECT * FROM n)',
   ]
 
   it.each(unlimited)('applies to: %s', async (sql) => {
     expect((await call('query_duckdb', { sql, limit: 3 })).body.rowCount).toBe(3)
     expect((await call('query_hybrid', { sql, limit: 3 })).body.rowCount).toBe(3)
     expect((await nativeToolHandlers.query_duckdb({ sql, limit: 3 }, { duckdb })).rowCount).toBe(3)
+  })
+
+  it.each([
+    '(SELECT * FROM numbers LIMIT 7)',
+    '((SELECT * FROM numbers LIMIT 7)) ORDER BY id',
+    'WITH n AS (SELECT * FROM numbers) (SELECT * FROM n LIMIT 7)',
+    'SELECT * FROM numbers FETCH FIRST 7 ROWS ONLY',
+  ])('keeps the limit of: %s', async (sql) => {
+    expect((await call('query_duckdb', { sql, limit: 3 })).body.rowCount).toBe(7)
   })
 
   it.each([
@@ -141,5 +156,45 @@ describe('spaces', () => {
       expect(() => space.applyToQuery(`SELECT * FROM ${table}`)).toThrow('not allowed')
     }
     expect(space.applyToQuery('SELECT space_type FROM space_team_a.people')).toContain('space_type')
+  })
+
+  it.each([
+    'SELECT * FROM space_b.secret',
+    'SELECT * FROM memory.space_b.secret',
+    'SELECT * FROM people p JOIN (space_b.secret s JOIN people q ON true) ON true',
+    'SELECT * FROM people JOIN people q ON [1, 2] = [1, 2], space_b.secret',
+    'SELECT * FROM space_b.secret, people AS space_b',
+    'SELECT (SELECT max(v) FROM space_b.secret) FROM people',
+    'SELECT * FROM people WHERE EXISTS (FROM space_b.secret)',
+    'WITH s AS (FROM space_b.secret) FROM s',
+    'FROM s: space_b.secret',
+    'SELECT space_b.total(1)',
+    "FROM query_table('space_b.secret')",
+    "FROM query('FROM space_b.secret')",
+    'SUMMARIZE space_b.secret',
+    'PIVOT space_b.secret ON v',
+    'INSERT INTO space_b.secret VALUES (1)',
+    'INSERT INTO people SELECT * FROM space_b.secret',
+    'UPDATE space_b.secret SET v = 1',
+    'DELETE FROM people USING space_b.secret s WHERE true',
+    'DROP TABLE IF EXISTS space_b.secret',
+    'CREATE INDEX i ON space_b.secret (v)',
+    "COPY space_b.secret TO 'out.csv'",
+    'SELECT 1; FROM ducklake_space_b.main.secret',
+  ])('refuse: %s', (sql) => {
+    expect(() => new SpaceContext('team-a').applyToQuery(sql)).toThrow('not allowed')
+  })
+
+  it.each([
+    "SELECT 'space_b.secret' AS label",
+    'SELECT 1 -- space_b.secret',
+    'SELECT id, space_stats.id FROM people AS space_stats',
+    'SELECT * FROM people p JOIN people space_stats ON p.id = space_stats.id AND space_stats.id > 0',
+    'SELECT max(space_stats.id), space_stats.id FROM people space_stats GROUP BY ALL',
+    'SELECT EXTRACT(year FROM space_stats.day) FROM people space_stats',
+    'SELECT 1 IS DISTINCT FROM space_stats.id FROM people space_stats',
+    'SELECT space_info.city FROM people',
+  ])('accept: %s', (sql) => {
+    expect(() => new SpaceContext('team-a').applyToQuery(sql)).not.toThrow()
   })
 })

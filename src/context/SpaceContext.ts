@@ -9,6 +9,7 @@
 import { DuckDBService } from '../duckdb/service.js'
 import { logger } from '../utils/logger.js'
 import { escapeString } from '../utils/sql-escape.js'
+import { findObjectQualifiers } from '../utils/sql-statements.js'
 
 /**
  * Configuration for space contexts
@@ -119,8 +120,11 @@ export class SpaceContext {
    */
   applyToQuery(sql: string): string {
     const own = [this.schema, this.ducklakeCatalog].map((name) => name?.toLowerCase())
-    for (const [name] of sql.matchAll(/(?<!\w)(?:ducklake_)?space_\w+(?=["']?\s*\.)/gi)) {
-      if (!own.includes(name.toLowerCase())) {
+    // When the names cannot be told apart, every text that looks like one counts.
+    const lookalike = /(?<!\w)(?:ducklake_)?space_\w+(?=["']?\s*\.)/gi
+    const names = findObjectQualifiers(sql) ?? sql.match(lookalike) ?? []
+    for (const name of names) {
+      if (/^(?:ducklake_)?space_\w+$/i.test(name) && !own.includes(name.toLowerCase())) {
         throw new Error(`Access to '${name}' is not allowed from space '${this.spaceId}'`)
       }
     }

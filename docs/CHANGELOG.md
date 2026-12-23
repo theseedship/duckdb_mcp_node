@@ -45,7 +45,7 @@ Found by the same internal audit as 1.7.5 and 1.7.6; no exploitation is known to
 
 ### Validation
 
-Linux x64, DuckDB `v1.5.6`: 866 passed, 27 skipped. The transport tests use real local servers.
+Linux x64, DuckDB `v1.5.6`: 906 passed, 27 skipped. The transport tests use real local servers.
 
 ## [1.7.7] - 2026-12-23
 
