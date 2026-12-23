@@ -19,7 +19,7 @@ Found by the same internal audit as 1.7.5; no exploitation is known to us. All e
 
 ### Fixed
 
-- **DuckLake `rollback`** emptied the table and reported success when the version recorded no data file. It now restores the table and writes the log in one transaction. It refuses, and changes nothing, when the version records no file or only part of the table's files.
+- **DuckLake `rollback`** emptied the table and reported success when the version recorded no data file. It now restores the table and writes the log in one transaction, on a connection of its own (new `DuckDBService.transaction()`), so concurrent queries are not affected. It refuses, and changes nothing, when the version records no file or only part of the table's files.
 - DuckLake `clone` and `time_travel` generated invalid SQL. They now read the data files directly and keep column names and types. Default values of the DuckLake tools are applied.
 
 ### Upgrade notes
@@ -32,7 +32,7 @@ Found by the same internal audit as 1.7.5; no exploitation is known to us. All e
 
 ### Validation
 
-Linux x64, DuckDB `v1.5.6`: 830 passed, 27 skipped. The new end-to-end tests drive the real server with an MCP client; 18 of 27 fail on the 1.7.5 code. The statement splitting was compared with DuckDB's own parser on 860,000 generated texts per engine version (1.5.6 and 2.0.1), of which more than 60,000 were valid SQL each time, with no undetected difference.
+Linux x64, DuckDB `v1.5.6`: 842 passed, 27 skipped. The new end-to-end tests drive the real server with an MCP client; 18 of 27 fail on the 1.7.5 code. The statement splitting was compared with DuckDB's own parser on 860,000 generated texts per engine version (1.5.6 and 2.0.1), of which more than 60,000 were valid SQL each time, with no undetected difference.
 
 ## [1.7.5] - 2026-12-23
 

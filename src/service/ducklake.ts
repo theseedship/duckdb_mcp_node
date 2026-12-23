@@ -7,7 +7,6 @@
 import { DuckDBService } from '../duckdb/service.js'
 import { z } from 'zod'
 import { logger } from '../utils/logger.js'
-import { openComputeSession } from '../compute-session.js'
 import { escapeIdentifier, escapeString, escapeTablePath } from '../utils/sql-escape.js'
 
 // Configuration schema for DuckLake
@@ -186,7 +185,8 @@ export class DuckLakeCatalog {
     public readonly name: string,
     public readonly location: string,
     public readonly options: DuckLakeOptions,
-    private duckdb: DuckDBService
+    private duckdb: Pick<DuckDBService, 'executeQuery'> &
+      Partial<Pick<DuckDBService, 'transaction'>>
   ) {
     this.schema = catalogSchema(name)
   }
@@ -268,9 +268,25 @@ export class DuckLakeCatalog {
    *
    * Refuses when those files are not the whole table (for example a version that
    * only added some), because the other rows would be lost. The table and the log
-   * change together or not at all.
+   * change together or not at all, without involving concurrent queries.
    */
   async rollback(tableName: string, version: number): Promise<number> {
+    if (!this.duckdb.transaction) {
+      throw new Error('Rollback requires a DuckDB service that provides transaction()')
+    }
+    // Before the transaction: a failed lookup would abort it.
+    const target = await this.resolveTable(tableName)
+    return this.duckdb.transaction((tx) =>
+      new DuckLakeCatalog(this.name, this.location, this.options, tx).restore(
+        tableName,
+        version,
+        target
+      )
+    )
+  }
+
+  /** Body of `rollback`; every query of this catalog runs in its transaction. */
+  private async restore(tableName: string, version: number, target: string): Promise<number> {
     const source = await this.snapshotSource(tableName, version)
     if (!source) {
       throw new Error(
@@ -287,27 +303,17 @@ export class DuckLakeCatalog {
     }
 
     const current = await this.recordedFiles(tableName)
-    const target = await this.resolveTable(tableName)
-    const session = openComputeSession(this.duckdb)
-    await session.exec('BEGIN TRANSACTION')
-    try {
-      await session.exec(`DELETE FROM ${target}`)
-      await session.exec(`INSERT INTO ${target} BY NAME SELECT * FROM ${source}`)
-      const newVersion = await this.commitTransaction(tableName, {
-        additions: [...restored],
-        deletions: [...current].filter((path) => !restored.has(path)),
-        metadata: {
-          operation: 'ROLLBACK',
-          toVersion: version,
-          timestamp: new Date().toISOString(),
-        },
-      })
-      await session.exec('COMMIT')
-      return newVersion
-    } catch (error) {
-      await session.exec('ROLLBACK').catch(() => undefined)
-      throw error
-    }
+    await this.duckdb.executeQuery(`DELETE FROM ${target}`)
+    await this.duckdb.executeQuery(`INSERT INTO ${target} BY NAME SELECT * FROM ${source}`)
+    return this.commitTransaction(tableName, {
+      additions: [...restored],
+      deletions: [...current].filter((path) => !restored.has(path)),
+      metadata: {
+        operation: 'ROLLBACK',
+        toVersion: version,
+        timestamp: new Date().toISOString(),
+      },
+    })
   }
 
   /** Data files in the table after replaying the log up to `version`. */
@@ -335,7 +341,17 @@ export class DuckLakeCatalog {
       .executeQuery(`SELECT 1 FROM ${managed} LIMIT 0`)
       .then(() => true)
       .catch(() => false)
-    return exists ? managed : escapeTablePath(tableName)
+    if (exists) return managed
+
+    // The transaction would reach a permanent table of the same name instead.
+    const temporary = await this.duckdb.executeQuery(`
+      SELECT 1 FROM duckdb_tables()
+      WHERE temporary AND lower(table_name) = lower(${escapeString(tableName)})
+    `)
+    if (temporary.length > 0) {
+      throw new Error(`'${tableName}' is a temporary table: it cannot be rolled back`)
+    }
+    return escapeTablePath(tableName)
   }
 
   /**
