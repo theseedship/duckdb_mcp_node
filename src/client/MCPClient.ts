@@ -1,17 +1,10 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { DuckDBService } from '../duckdb/service.js'
-import { HTTPTransport, WebSocketTransport, TCPTransport } from '../protocol/index.js'
 import { logger } from '../utils/logger.js'
 import { escapeIdentifier, escapeString } from '../utils/sql-escape.js'
 import { TempFile } from '../utils/temp-file.js'
-import { SDKTransportAdapter } from '../protocol/sdk-transport-adapter.js'
-import {
-  getRequestTarget,
-  getStdioParameters,
-  resolveServerTarget,
-  type ServerTransport,
-} from './server-url.js'
+import { createClientTransport } from './client-transport.js'
+import type { ServerTransport } from './server-url.js'
 
 /**
  * Configuration for MCP Client
@@ -91,48 +84,7 @@ export class MCPClient {
     )
 
     try {
-      let clientTransport: any
-
-      switch (transport) {
-        case 'stdio': {
-          // stdio://command?args=arg1,arg2 or stdio:///path/to/command?args=arg1,arg2
-          clientTransport = new StdioClientTransport(
-            getStdioParameters(resolveServerTarget(url, transport))
-          )
-          break
-        }
-
-        case 'http': {
-          const target = getRequestTarget(resolveServerTarget(url, transport))
-          clientTransport = new SDKTransportAdapter(new HTTPTransport(target.url, target.headers))
-          break
-        }
-
-        case 'websocket': {
-          const target = getRequestTarget(resolveServerTarget(url, transport))
-          clientTransport = new SDKTransportAdapter(
-            new WebSocketTransport(target.url, target.headers)
-          )
-          break
-        }
-
-        case 'tcp': {
-          // Parse TCP URL format: tcp://host:port
-          const { url: urlParts } = resolveServerTarget(url, transport)
-          const host = urlParts.hostname || 'localhost'
-          const port = parseInt(urlParts.port || '9999')
-
-          // Create TCP transport and wrap with SDK adapter
-          const tcpTransport = new TCPTransport(host, port)
-          clientTransport = new SDKTransportAdapter(tcpTransport)
-          break
-        }
-
-        default:
-          throw new Error(`Unsupported transport: ${transport}`)
-      }
-
-      await client.connect(clientTransport)
+      await client.connect(createClientTransport(url, transport))
 
       // Get server capabilities
       const [resources, tools] = await Promise.all([

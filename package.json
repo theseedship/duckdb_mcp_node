@@ -161,7 +161,7 @@
   "homepage": "https://github.com/theseedship/duckdb_mcp_node#readme",
   "dependencies": {
     "@duckdb/node-api": "2.0.1-r.1",
-    "@modelcontextprotocol/sdk": "^1.30.0",
+    "@modelcontextprotocol/sdk": "^1.32.1",
     "axios": "^1.23.0",
     "dotenv": "^17.4.2",
     "ws": "^8.23.1",
