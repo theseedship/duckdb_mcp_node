@@ -5,15 +5,15 @@
 
 Native TypeScript implementation of DuckDB MCP (Model Context Protocol) server with attached servers, graph algorithms, and human-in-the-loop security.
 
-**v1.7.5** — Security update: stricter checks when attaching MCP servers, safe JSON loading ([changes and upgrade notes](docs/CHANGELOG.md)). DuckDB is pinned to 1.5.6 (`@duckdb/node-api` `1.5.6-r.2`).
+**Use 1.7.8 or later:** earlier versions have known security flaws ([changes and upgrade notes](docs/CHANGELOG.md)). DuckDB is pinned to 1.5.6 (`@duckdb/node-api` `1.5.6-r.2`).
 
-> **Security update:** users of 1.6.2 and earlier should upgrade to 1.7.7 and enable `MCP_SECURITY_MODE=production` or `MCP_SANDBOX=strict` when SQL can be influenced by untrusted input. Restart the process after updating. Review the [security settings and compatibility changes](#security): strict mode disables external data access, including S3. We thank **Zureno** for reporting this issue through coordinated disclosure.
+> **Security settings:** enable `MCP_SECURITY_MODE=production` or `MCP_SANDBOX=strict` (available since 1.7.0) when SQL can be influenced by untrusted input. Restart the process after updating. Review the [security settings and compatibility changes](#security): strict mode disables external data access, including S3. We thank **Zureno** for reporting, through coordinated disclosure, the issue that led to the sandbox.
 
 ```bash
-npm install @seed-ship/duckdb-mcp-native@1.7.3
+npm install @seed-ship/duckdb-mcp-native@latest
 ```
 
-For CLI/MCP configurations using `npx`, select `@seed-ship/duckdb-mcp-native@1.7.3` explicitly and restart the MCP client. Updating this package does not automatically update already installed or pinned versions.
+For CLI/MCP configurations using `npx`, select `@seed-ship/duckdb-mcp-native@latest` explicitly and restart the MCP client. Updating this package does not automatically update already installed or pinned versions.
 
 ## Features
 
