@@ -41,6 +41,7 @@ const WORD = /[a-zA-Z0-9_$\u0080-\uFFFF]+/y
 const PLAIN_WORD = /^[A-Z_][A-Z0-9_]*$/
 /** Whitespace, plus the invisible characters DuckDB skips like whitespace. */
 const BLANK = /[\s\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/
+const CONTROL = /\p{Cc}/u
 
 /** Index just after the closing quote, or -1 when the literal is not closed. */
 function endOfQuoted(sql: string, open: number, backslashEscapes: boolean): number {
@@ -163,6 +164,8 @@ export function scanSql(sql: string): SqlScan {
       continue
     }
 
+    // DuckDB 2.x reads a control character as part of a name, 1.x does not.
+    if (CONTROL.test(char)) ambiguous = true
     tokens.push({ type: 'symbol', text: char, start: i, end: i + 1 })
     i++
   }
@@ -300,6 +303,55 @@ export function findDestructiveStatements(sql: string): DestructiveStatement[] {
   }
   if (ambiguous) found.push({ operation: 'ambiguous quoting', text: sql.trim() })
   return found
+}
+
+/** Verbs that load code, or open a database or an external system. */
+const EXTERNAL_VERBS = ['INSTALL', 'LOAD', 'ATTACH', 'CONNECT', 'REGISTER', 'DESTROY']
+
+/** Words that make another verb act on extensions or external resources (DuckDB 2.x). */
+const EXTERNAL_OBJECTS = ['EXTENSION', 'EXTENSIONS', 'EXTERNAL']
+
+/** Label of the external access a statement asks for, or null. */
+function classifyExternal(tokens: SqlToken[]): string | null {
+  let i = 0
+  if (tokens[i]?.text === 'EXPLAIN') {
+    i++
+    while (tokens[i]?.text === '(' || ['ANALYZE', 'ANALYSE', 'VERBOSE'].includes(tokens[i]?.text)) {
+      i = tokens[i].text === '(' ? skipParentheses(tokens, i) : i + 1
+    }
+  }
+  // A non-ASCII space stays attached to the words around it: split them again.
+  const words: string[] = []
+  for (; i < tokens.length && words.length < 4; i++) {
+    const { type, text } = tokens[i]
+    words.push(...(type === 'word' ? text.split(/[\u0080-\uFFFF]+/).filter(Boolean) : [text]))
+  }
+  const start = words[0] === 'FORCE' ? 1 : 0 // FORCE INSTALL
+  const verb = words[start]
+  if (EXTERNAL_VERBS.includes(verb)) return verb
+
+  const object = verb === 'CREATE' && words[1] === 'OR' ? words[3] : words[start + 1]
+  if (!EXTERNAL_OBJECTS.includes(object)) return null
+  if (verb === 'CREATE' || verb === 'DROP') return `${verb} ${object}`
+  // UPDATE EXTENSIONS [(name, …)], but not a table of that name: UPDATE extensions SET …
+  const updatesAll = verb === 'UPDATE' && (words[2] === undefined || words[2] === '(')
+  return updatesAll ? 'UPDATE EXTENSIONS' : null
+}
+
+/**
+ * Operation of the first statement that would load code, attach a database or
+ * open an external system, or null. @since v2.0.0
+ */
+export function findExternalAccess(sql: string): string | null {
+  const { statements, ambiguous } = scanSql(sql)
+  for (const { tokens } of statements) {
+    const operation = classifyExternal(tokens)
+    if (operation) return operation
+  }
+  // The engine may split this text differently: look for the words anywhere.
+  if (!ambiguous) return null
+  const words = sql.toUpperCase().split(/[^A-Z0-9_]+/)
+  return [...EXTERNAL_VERBS, ...EXTERNAL_OBJECTS].find((word) => words.includes(word)) ?? null
 }
 
 /**

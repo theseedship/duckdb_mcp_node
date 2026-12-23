@@ -5,6 +5,34 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-next.6] - 2026-12-23
+
+Pre-release under the npm `next` tag. DuckDB is unchanged (`v2.0.1`).
+
+### Fixed
+
+- **Wrong `LEFT JOIN` results.** `DuckDBService` creates its instance with `disabled_optimizers = 'statistics_propagation,outer_join_simplification'` (duckdb#27641, fixed upstream but not released; duckdb#27652, open). Every connection of the instance inherits it, and a hardened sandbox locks it. Without a sandbox, `SET GLOBAL disabled_optimizers = ''` restores the DuckDB default. Hosts that open their own instances must set the option themselves. `service.left-join.test.ts` fails once the engine no longer needs it.
+- Cost on a synthetic graph of 2 million edges, 4 threads: one join with aggregation 41 → 82 ms, one anti join +25 %, three other queries unchanged. DuckPGQ and Onager results are identical with and without the option.
+
+### Security
+
+- The confirmation gate and the sandbox filter share one SQL lexer (`scanSql`), checked against the DuckDB 2.0.1 parser character by character. Text that the engine could split differently asks for a confirmation, and is refused by the sandbox filter when it names a blocked operation. The confirmation gate of 1.7.x, on DuckDB 1.5.6, does not have this difference.
+- The sandbox filter also refuses `CONNECT`, `CREATE` / `DROP EXTENSION REPOSITORY`, `UPDATE EXTENSIONS`, and `CREATE` / `REGISTER` / `DESTROY EXTERNAL RESOURCE`. In `strict` mode the engine already blocked their file and network access.
+- Review of DuckDB 2.x against the sandbox: 91 statements and functions, new ones included, in `strict` and `no-local-fs`. None wrote a file or reached the network (httpfs not loaded; S3 stays reachable by design in `no-local-fs`).
+
+### Changed
+
+- `@duckdb/node-api` `2.0.1-r.1` → `2.0.1-r.2` (exact pin). Closing a connection under a running query aborted the process with `r.1` (6 runs of 6) and no longer does (0 of 6).
+
+### Validation (Linux x64, DuckDB `v2.0.1`)
+
+996 passed, 27 skipped; sandbox network canary 3/3; DuckPGQ and Onager 11/11; `stage-npm` 9/9; `npm audit` 0 vulnerabilities.
+
+### Known issues
+
+- MotherDuck lists DuckDB 2.0.1 as supported; this package was not tested against the live service.
+- duckdb#27692 (busy loop) not re-checked.
+
 ## [2.0.0-next.5] - 2026-12-23
 
 Pre-release under the npm `next` tag. Same changes as 1.7.8: content of attached servers, WebSocket and TCP errors, HTTP redirects, virtual filesystem cache, standard HTTP protocol, tool limits and error flags, removal of `federate_query` and `mcp://` from the bundled server. See the 1.7.8 entry on `main` for details and upgrade notes.
