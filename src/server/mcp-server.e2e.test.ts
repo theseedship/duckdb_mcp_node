@@ -6,10 +6,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import * as fs from 'fs/promises'
 import * as path from 'path'
-import { fileURLToPath } from 'url'
-
-const __filename = fileURLToPath(import.meta.url)
-const __dirname = path.dirname(__filename)
+import { tmpdir } from 'os'
 
 describe('MCP Server E2E Tests', () => {
   let server: DuckDBMCPServer
@@ -18,8 +15,7 @@ describe('MCP Server E2E Tests', () => {
 
   beforeAll(async () => {
     // Create test data directory
-    testDataDir = path.join(__dirname, '../../test-data-e2e')
-    await fs.mkdir(testDataDir, { recursive: true })
+    testDataDir = await fs.mkdtemp(path.join(tmpdir(), 'duckdb-mcp-e2e-'))
 
     // Create test CSV file
     const csvContent = `id,product,category,price,quantity
