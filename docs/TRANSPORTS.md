@@ -25,38 +25,28 @@ await mcpClient.attachServer(
 
 The server process does not inherit the host environment. List the variables it needs in `MCP_STDIO_ENV_ALLOWLIST` (see the README, "Attaching MCP servers").
 
-### 2. HTTP (Client-Side)
+### 2. HTTP
 
-**Status**: ✅ Implemented (client-side only)
-**Use Case**: Connecting OUT to remote HTTP MCP servers
+**Status**: ✅ Implemented (client side)
+**Use Case**: Connecting to remote MCP servers
 
-> **Note**: `src/protocol/http-transport.ts` is a client-side transport — it connects to remote servers. The SDK's `StreamableHTTPServerTransport` is server-side (accepts incoming connections). These serve different purposes. Adding an HTTP server mode to DuckDBMCPServer is future work.
+Uses the MCP SDK's `StreamableHTTPClientTransport`, the standard MCP protocol over HTTP. Give the full URL of the MCP endpoint, often `/mcp`.
 
 ```typescript
 // Basic HTTP connection
 await mcpClient.attachServer('http://localhost:8080/mcp', 'http-server', 'http')
 
-// With authentication headers
+// With authentication headers: sent as headers, removed from the URL
 await mcpClient.attachServer(
-  'http://api.example.com/mcp?header_Authorization=Bearer%20token123',
+  'https://api.example.com/mcp?header_Authorization=Bearer%20token123',
   'api-server',
   'http'
 )
-
-// Direct transport usage
-const transport = new HTTPTransport('http://localhost:8080', {
-  Authorization: 'Bearer token123',
-  'X-API-Key': 'secret',
-})
-await transport.connect()
 ```
 
-**Features**:
+A redirect is followed only within the same server. Older servers that only support the HTTP+SSE protocol are not supported.
 
-- Request/Response pattern
-- Optional polling for server-sent events
-- Session management
-- Custom headers support
+The exported `HTTPTransport` class speaks a private protocol that predates this and is deprecated.
 
 ### 3. WebSocket
 
@@ -117,11 +107,11 @@ await transport.connect()
 | Feature            | stdio         | HTTP     | WebSocket | TCP            |
 | ------------------ | ------------- | -------- | --------- | -------------- |
 | **Latency**        | Low           | Medium   | Low       | Very Low       |
-| **Streaming**      | ✅            | ❌       | ✅        | ✅             |
+| **Streaming**      | ✅            | ✅       | ✅        | ✅             |
 | **Bidirectional**  | ✅            | ❌       | ✅        | ✅             |
 | **Authentication** | Process-based | Headers  | Headers   | Custom         |
 | **Reconnection**   | ❌            | ❌       | ✅ Auto   | ✅ Auto        |
-| **Keep-Alive**     | N/A           | Polling  | Ping/Pong | TCP Keep-Alive |
+| **Keep-Alive**     | N/A           | N/A      | Ping/Pong | TCP Keep-Alive |
 | **Proxy Support**  | ❌            | ✅       | ✅        | ❌             |
 | **SSL/TLS**        | ❌            | ✅ HTTPS | ✅ WSS    | ✅ TLS         |
 
@@ -301,7 +291,7 @@ Equivalent in Node.js:
 
 ```typescript
 await mcpClient.attachServer(
-  'http://api.example.com?header_Authorization=Bearer%20token',
+  'https://api.example.com/mcp?header_Authorization=Bearer%20token',
   'api-server',
   'http'
 )

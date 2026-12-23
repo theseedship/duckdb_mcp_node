@@ -1,12 +1,8 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
-import { HTTPTransport, WebSocketTransport, TCPTransport } from '../protocol/index.js'
-import { SDKTransportAdapter } from '../protocol/sdk-transport-adapter.js'
+import { createClientTransport } from '../client/client-transport.js'
 import { logger } from '../utils/logger.js'
 import { getMetricsCollector } from '../monitoring/MetricsCollector.js'
 import {
-  getRequestTarget,
-  getStdioParameters,
   parseServerUrl,
   redactServerUrl,
   resolveServerTarget,
@@ -136,7 +132,7 @@ export class MCPConnectionPool {
       // A client that failed to connect cannot be used again.
       const client = new Client({ name: 'duckdb-mcp-pool', version: '1.0.0' }, { capabilities: {} })
       try {
-        await client.connect(await this.createTransport(url, actualTransport))
+        await client.connect(createClientTransport(url, actualTransport))
 
         // Connection successful
         return {
@@ -165,43 +161,6 @@ export class MCPConnectionPool {
     throw new Error(
       `Failed to connect to ${redactServerUrl(url)} after ${this.config.retryAttempts} attempts: ${lastError}`
     )
-  }
-
-  /**
-   * Create a transport based on type
-   */
-  private async createTransport(
-    url: string,
-    transport: 'stdio' | 'http' | 'websocket' | 'tcp'
-  ): Promise<any> {
-    const target = resolveServerTarget(url, transport)
-    const urlParts = target.url
-
-    switch (transport) {
-      case 'stdio': {
-        return new StdioClientTransport(getStdioParameters(target))
-      }
-
-      case 'http': {
-        const { url: requestUrl, headers } = getRequestTarget(target)
-        return new SDKTransportAdapter(new HTTPTransport(requestUrl, headers))
-      }
-
-      case 'websocket': {
-        const { url: requestUrl, headers } = getRequestTarget(target)
-        return new SDKTransportAdapter(new WebSocketTransport(requestUrl, headers))
-      }
-
-      case 'tcp': {
-        const host = urlParts.hostname || 'localhost'
-        const port = parseInt(urlParts.port || '9999')
-        const tcpTransport = new TCPTransport(host, port)
-        return new SDKTransportAdapter(tcpTransport)
-      }
-
-      default:
-        throw new Error(`Unsupported transport: ${transport}`)
-    }
   }
 
   /**

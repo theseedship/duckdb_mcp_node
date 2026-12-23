@@ -407,7 +407,7 @@ describe('MCPClient', () => {
     it('should throw for unsupported transport', async () => {
       await expect(
         client.attachServer('unknown://test', 'alias', 'unknown' as any)
-      ).rejects.toThrow('Unsupported transport')
+      ).rejects.toThrow('Unsupported server URL scheme')
     })
   })
 })

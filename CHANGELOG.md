@@ -6,7 +6,11 @@
 
 - **Content sent by an attached server (high)** could be taken for the name of a local file, which was then read and deleted.
 - **A WebSocket or TCP server (high)** could stop or block the whole process.
-- HTTP redirects are no longer followed; the cache folder must be private; values in server URLs are hidden in logs and results.
+- HTTP redirects are followed only within the same server; the cache folder must be private; values in server URLs are hidden in logs and results.
+
+### Changed
+
+- HTTP servers are attached with the standard MCP protocol (Streamable HTTP). Servers with only the former private endpoints can no longer be attached.
 
 ### Fixed
 

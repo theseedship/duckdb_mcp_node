@@ -13,7 +13,7 @@ Found by the same internal audit as 1.7.5 and 1.7.6; no exploitation is known to
 
 - **Content sent by an attached server (high).** In some cases, creating or refreshing a virtual table treated content chosen by the server as the name of a local file, which was then read and deleted. The bundled server was not affected with the engine sandbox on (the default in production mode); library calls were. Files are now recognized by an internal type that a server cannot produce.
 - **Denial of service by a WebSocket or TCP server (high).** A refused connection, an invalid message or a lost connection could stop the whole process, or block it when the host application catches uncaught exceptions. These errors are now returned or logged, and the session ends once the retries are used up.
-- **HTTP redirects (medium)** are no longer followed: they could lead to a server that the allowlist refuses, with the configured headers.
+- **HTTP redirects (medium)** are followed only within the same server: they could lead to a server that the allowlist refuses, with the configured headers.
 - **Virtual filesystem cache (medium).** On a machine shared by several accounts, another account could prepare the cache folder. The folder must now belong to the current account and be writable by it alone, otherwise a private one is used. File paths are no longer read from the cache metadata.
 - `header_<Name>` values are removed from the URL that is requested. Parameter values of server URLs are hidden in logs, errors, `list_attached_servers` and the result of `mcpAttach`.
 - Temporary files are created in a private folder with an unpredictable name.
@@ -26,8 +26,14 @@ Found by the same internal audit as 1.7.5 and 1.7.6; no exploitation is known to
 - The connection pool uses a new client for each attempt. Every retry used to fail with "Already connected to a transport", which also hid the first error.
 - `emergencyReset()` killed whatever process used ports 3001, 6277, 8080, 8081 or 9999. It now kills nothing unless ports are passed to it.
 
+### Changed
+
+- **HTTP servers are attached with the standard MCP protocol** (Streamable HTTP), through the MCP SDK's own transport. The previous one was a private protocol, so no standard server could be attached. The `HTTPTransport` class is still exported, but deprecated and unused.
+- `@modelcontextprotocol/sdk` floor raised to `^1.32.1`, which provides the redirect policy.
+
 ### Upgrade notes
 
+- An HTTP server that only has the private endpoints (`/mcp/initialize`, `/mcp/message`) can no longer be attached. Give the full URL of a standard MCP endpoint, for example `https://host/mcp`.
 - `ResourceMapper` accepts Parquet data as a `Buffer` or as the value returned by `MCPClient.readResource()`, no longer as a path or a URL. To load a Parquet file you trust, use `read_parquet` in SQL.
 - `MCP_CACHE_DIR` defaults to `duckdb-mcp-cache` in the system temporary folder.
 
