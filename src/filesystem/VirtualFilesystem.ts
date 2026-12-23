@@ -10,6 +10,7 @@ import { CacheManager } from './CacheManager.js'
 import { FormatDetector, DataFormat } from './FormatDetector.js'
 import { QueryPreprocessor } from './QueryPreprocessor.js'
 import { logger } from '../utils/logger.js'
+import { isServerAllowed, loadAuthConfig } from '../server/server-auth.config.js'
 
 /**
  * Configuration for Virtual Filesystem
@@ -61,7 +62,7 @@ export class VirtualFilesystem {
   private cache: CacheManager
   private connectionPool: MCPConnectionPool
   private resourceRegistry: ResourceRegistry
-  private connectedServers = new Set<string>()
+  private connectedServers = new Map<string, string>() // server name -> URL
   private config: VirtualFilesystemConfig
 
   // Request deduplication: track pending resolution promises
@@ -220,7 +221,11 @@ export class VirtualFilesystem {
 
       // Auto-connect to server if needed
       if (this.config.autoConnect && !this.connectedServers.has(parsed.server)) {
-        await this.connectToServer(parsed.server)
+        // The server name comes from SQL: it must be a plain name, and the
+        // resulting URL must pass the same allowlist as attach_mcp.
+        this.assertPlainServerName(parsed.server)
+        const authConfig = loadAuthConfig()
+        await this.connect(parsed.server, (url) => isServerAllowed(url, authConfig).allowed)
       }
 
       // Fetch the resource
@@ -273,7 +278,11 @@ export class VirtualFilesystem {
 
     try {
       // Get client for server
-      const client = await this.connectionPool.getClient(`mcp://${parsed.server}`, 'auto')
+      this.assertPlainServerName(parsed.server)
+      const client = await this.connectionPool.getClient(
+        this.connectedServers.get(parsed.server) ?? `stdio://${parsed.server}`,
+        'auto'
+      )
 
       // Read the resource - pass as object with uri property
       const resourceData = await client.readResource({ uri: registered.resource.uri })
@@ -396,11 +405,23 @@ export class VirtualFilesystem {
     ]
   }
 
+  /** Refuse names that would add arguments, a path or user information to a server URL. */
+  private assertPlainServerName(serverName: string): void {
+    if (!/^[A-Za-z0-9._-]+$/.test(serverName)) {
+      throw new Error(`Invalid MCP server name: ${serverName}`)
+    }
+  }
+
   /**
-   * Connect to an MCP server
+   * Connect to an MCP server. The name must come from trusted configuration:
+   * by default it is a local command.
    * @param serverName The server name
    */
   async connectToServer(serverName: string): Promise<void> {
+    return this.connect(serverName, () => true)
+  }
+
+  private async connect(serverName: string, isAllowed: (url: string) => boolean): Promise<void> {
     if (this.connectedServers.has(serverName)) {
       return
     }
@@ -409,7 +430,7 @@ export class VirtualFilesystem {
       // logger.info(`🔗 Connecting to MCP server: ${serverName}`) // Disabled to avoid STDIO interference
 
       // Get connection patterns from configuration
-      const connectionPatterns = this.getConnectionPatterns(serverName)
+      const connectionPatterns = this.getConnectionPatterns(serverName).filter(isAllowed)
 
       let connected = false
       for (const pattern of connectionPatterns) {
@@ -420,7 +441,7 @@ export class VirtualFilesystem {
           const resources = await client.listResources()
           this.resourceRegistry.register(serverName, resources.resources || [])
 
-          this.connectedServers.add(serverName)
+          this.connectedServers.set(serverName, pattern)
           connected = true
           // logger.info(`✅ Connected to ${serverName} via ${pattern}`) // Disabled to avoid STDIO interference
           break

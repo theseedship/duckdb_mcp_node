@@ -72,6 +72,7 @@ vi.mock('@modelcontextprotocol/sdk/client/stdio.js', () => ({
   StdioClientTransport: vi.fn().mockImplementation(() => ({
     // Return a mock transport that doesn't spawn processes
   })),
+  getDefaultEnvironment: () => ({}),
 }))
 
 // Mock fs for file operations

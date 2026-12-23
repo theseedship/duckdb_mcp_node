@@ -61,6 +61,7 @@ vi.mock('@modelcontextprotocol/sdk/client/stdio.js', () => ({
     close = vi.fn().mockResolvedValue(undefined)
     constructor(..._args: any[]) {}
   },
+  getDefaultEnvironment: () => ({}),
 }))
 
 describe('MCPConnectionPool', () => {

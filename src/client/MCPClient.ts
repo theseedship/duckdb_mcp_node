@@ -1,10 +1,10 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
-import { URL } from 'url'
 import { DuckDBService } from '../duckdb/service.js'
 import { HTTPTransport, WebSocketTransport, TCPTransport } from '../protocol/index.js'
 import { logger } from '../utils/logger.js'
 import { SDKTransportAdapter } from '../protocol/sdk-transport-adapter.js'
+import { getStdioParameters, resolveServerTarget, type ServerTransport } from './server-url.js'
 
 /**
  * Configuration for MCP Client
@@ -58,12 +58,16 @@ export class MCPClient {
   }
 
   /**
-   * Attach an external MCP server
+   * Attach an external MCP server.
+   *
+   * A stdio URL starts a local program. This method checks the URL's form but does
+   * not apply the server allowlist: callers must not pass it untrusted URLs without
+   * checking them first, as the `attach_mcp` and `mcpAttach` tools do.
    */
   async attachServer(
     url: string,
     alias: string,
-    transport: 'stdio' | 'http' | 'websocket' | 'tcp' = 'stdio'
+    transport: ServerTransport = 'stdio'
   ): Promise<void> {
     if (this.attachedServers.has(alias)) {
       throw new Error(`Server with alias '${alias}' is already attached`)
@@ -84,34 +88,16 @@ export class MCPClient {
 
       switch (transport) {
         case 'stdio': {
-          // Parse stdio URL format: stdio://command?args=arg1,arg2 or stdio:///path/to/command?args=arg1,arg2
-          const urlParts = new URL(url)
-
-          // If hostname exists (e.g., stdio://python), use it
-          // If hostname is empty (e.g., stdio:///usr/bin/python), use pathname
-          let command: string
-          if (urlParts.hostname) {
-            command = urlParts.hostname
-          } else {
-            // Remove the leading slash for absolute paths
-            command = urlParts.pathname.startsWith('/')
-              ? urlParts.pathname
-              : urlParts.pathname.slice(1)
-          }
-
-          const args = urlParts.searchParams.get('args')?.split(',') || []
-
-          clientTransport = new StdioClientTransport({
-            command,
-            args,
-            env: process.env as Record<string, string>,
-          })
+          // stdio://command?args=arg1,arg2 or stdio:///path/to/command?args=arg1,arg2
+          clientTransport = new StdioClientTransport(
+            getStdioParameters(resolveServerTarget(url, transport))
+          )
           break
         }
 
         case 'http': {
           // Parse HTTP URL and headers
-          const urlParts = new URL(url)
+          const { url: urlParts } = resolveServerTarget(url, transport)
           const headers: Record<string, string> = {}
 
           // Extract headers from URL params if present
@@ -129,7 +115,7 @@ export class MCPClient {
 
         case 'websocket': {
           // Parse WebSocket URL and headers
-          const urlParts = new URL(url)
+          const { url: urlParts } = resolveServerTarget(url, transport)
           const headers: Record<string, string> = {}
 
           // Extract headers from URL params if present
@@ -147,7 +133,7 @@ export class MCPClient {
 
         case 'tcp': {
           // Parse TCP URL format: tcp://host:port
-          const urlParts = new URL(url)
+          const { url: urlParts } = resolveServerTarget(url, transport)
           const host = urlParts.hostname || 'localhost'
           const port = parseInt(urlParts.port || '9999')
 

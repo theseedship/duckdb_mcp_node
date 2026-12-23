@@ -31,6 +31,7 @@ import { isProductionSecurityMode } from '../utils/security-mode.js'
 import { getMetricsCollector } from '../monitoring/MetricsCollector.js'
 import { FederationManager } from '../federation/index.js'
 import { isServerAllowed, loadAuthConfig } from './server-auth.config.js'
+import { parseServerUrl, type ServerTransport } from '../client/server-url.js'
 import dotenv from 'dotenv'
 
 // Load environment variables
@@ -250,8 +251,7 @@ class DuckDBMCPServer {
                 transport: {
                   type: 'string',
                   enum: ['stdio', 'http', 'websocket'],
-                  description: 'Transport type (default: stdio)',
-                  default: 'stdio',
+                  description: 'Transport type (default: from the URL scheme)',
                 },
               },
               required: ['url', 'alias'],
@@ -720,7 +720,6 @@ class DuckDBMCPServer {
           case 'attach_mcp': {
             const url = args.url as string
             const alias = args.alias as string
-            const transport = (args.transport as 'stdio' | 'http' | 'websocket') || 'stdio'
 
             // Load authentication configuration
             const authConfig = loadAuthConfig()
@@ -737,7 +736,7 @@ class DuckDBMCPServer {
                         success: false,
                         error: 'Server attachment blocked',
                         reason: authCheck.reason,
-                        hint: 'To allow this server, add it to MCP_ALLOWED_SERVERS environment variable or modify server-auth.config.ts',
+                        hint: 'To allow this server, add it to the MCP_ALLOWED_SERVERS environment variable',
                       },
                       null,
                       2
@@ -768,6 +767,9 @@ class DuckDBMCPServer {
                 ],
               }
             }
+
+            const transport =
+              (args.transport as ServerTransport | undefined) ?? parseServerUrl(url).transport
 
             // Attach to MCP client for virtual tables
             await this.mcpClient.attachServer(url, alias, transport)
@@ -806,6 +808,7 @@ class DuckDBMCPServer {
           case 'detach_mcp': {
             const alias = args.alias as string
             await this.mcpClient.detachServer(alias)
+            await this.federation.unregisterServer(alias)
 
             return {
               content: [
