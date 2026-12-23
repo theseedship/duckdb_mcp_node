@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.7.8] - Unreleased
+## [1.7.8] - 2026-12-23
 
 ### Security
 
@@ -24,18 +24,28 @@ Found by the same internal audit as 1.7.5 and 1.7.6; no exploitation is known to
 - TCP: an accented character split between two network packets was replaced by invalid characters.
 - WebSocket and TCP: a server detached during a reconnection was attached again in the background.
 - The connection pool uses a new client for each attempt. Every retry used to fail with "Already connected to a transport", which also hid the first error.
+- **Row limit** of `query_duckdb` and `query_hybrid`: it was not applied to a query that starts with `WITH` or `FROM`, contains `LIMIT` in a subquery or a string, or ends with a comment. A final `;` made the exported `query_duckdb` handler fail.
+- Failed tool calls are flagged with `isError`, and a call without `arguments` is accepted. The server announces the package version instead of `0.1.0`.
+- The MotherDuck tools announce their parameters. `sample_parquet` works with a `seed`. `profile_parquet` keeps an average equal to 0.
+- `DuckDBService.executeQuery(sql, params)` ignored `params`.
+- **Spaces:** `load_csv` and `load_parquet` failed in a space. A query that names the schema of another space is refused. Spaces remain a way to organize tables, not a security boundary: use one database per tenant.
 - `emergencyReset()` killed whatever process used ports 3001, 6277, 8080, 8081 or 9999. It now kills nothing unless ports are passed to it.
 
 ### Changed
 
 - **HTTP servers are attached with the standard MCP protocol** (Streamable HTTP), through the MCP SDK's own transport. The previous one was a private protocol, so no standard server could be attached. The `HTTPTransport` class is still exported, but deprecated and unused.
+- **`federate_query` and `mcp://` addresses in SQL are removed from the bundled server.** Neither worked there, and text that merely contained `mcp://` made a query fail. Use `create_virtual_table`. The library classes are unchanged. `attach_mcp` now starts one connection per server instead of two.
 - `@modelcontextprotocol/sdk` floor raised to `^1.32.1`, which provides the redirect policy.
 
 ### Upgrade notes
 
 - An HTTP server that only has the private endpoints (`/mcp/initialize`, `/mcp/message`) can no longer be attached. Give the full URL of a standard MCP endpoint, for example `https://host/mcp`.
 - `ResourceMapper` accepts Parquet data as a `Buffer` or as the value returned by `MCPClient.readResource()`, no longer as a path or a URL. To load a Parquet file you trust, use `read_parquet` in SQL.
-- `MCP_CACHE_DIR` defaults to `duckdb-mcp-cache` in the system temporary folder.
+- `MCP_CACHE_TTL` is a number of seconds (default 300); the documentation gave milliseconds. The bundled server no longer reads `MCP_CACHE_DIR` and `MCP_CACHE_SIZE`.
+
+### Validation
+
+Linux x64, DuckDB `v1.5.6`: 906 passed, 27 skipped. The transport tests use real local servers.
 
 ## [1.7.7] - 2026-12-23
 

@@ -4,8 +4,9 @@
  */
 import { DuckDBService, getDuckDBService } from '../duckdb/service.js'
 import { z } from 'zod'
-import { escapeIdentifier, escapeString } from '../utils/sql-escape.js'
-import { toReadOnlySubquery } from '../utils/sql-statements.js'
+import { buildQualifiedName, escapeIdentifier, escapeString } from '../utils/sql-escape.js'
+import { getSpaceSchema } from '../context/SpaceContext.js'
+import { toReadOnlySubquery, withRowLimit } from '../utils/sql-statements.js'
 
 // Export schemas for external validation
 export const nativeToolSchemas = {
@@ -77,10 +78,7 @@ export const nativeToolHandlers = {
       sql = context.applySpaceContext(sql)
     }
 
-    // Add limit if not present in SELECT query
-    const isSelectQuery = sql.trim().toUpperCase().startsWith('SELECT')
-    const hasLimit = sql.match(/LIMIT\s+\d+/i)
-    const safeSql = isSelectQuery && !hasLimit ? `${sql} LIMIT ${validated.limit}` : sql
+    const safeSql = withRowLimit(sql, validated.limit)
 
     try {
       const startTime = Date.now()
@@ -109,7 +107,7 @@ export const nativeToolHandlers = {
     const validated = nativeToolSchemas.list_tables.parse(args)
 
     // Space-aware schema (hidden feature)
-    const schema = context?.spaceId ? `space_${context.spaceId}` : validated.schema
+    const schema = context?.spaceId ? getSpaceSchema(context.spaceId) : validated.schema
 
     try {
       const result = await service.executeQuery(`
@@ -140,7 +138,7 @@ export const nativeToolHandlers = {
     const validated = nativeToolSchemas.describe_table.parse(args)
 
     // Space-aware schema (hidden feature)
-    const schema = context?.spaceId ? `space_${context.spaceId}` : validated.schema
+    const schema = context?.spaceId ? getSpaceSchema(context.spaceId) : validated.schema
 
     try {
       const result = await service.executeQuery(`
@@ -178,10 +176,12 @@ export const nativeToolHandlers = {
 
     // Space-aware table name (hidden feature)
     let tableName = validated.table_name
+    let target = escapeIdentifier(tableName)
     if (context?.spaceId) {
-      // Create space schema if needed
-      await service.executeQuery(`CREATE SCHEMA IF NOT EXISTS space_${context.spaceId}`)
-      tableName = `space_${context.spaceId}.${tableName}`
+      const schema = getSpaceSchema(context.spaceId)
+      await service.executeQuery(`CREATE SCHEMA IF NOT EXISTS ${schema}`)
+      target = buildQualifiedName(schema, tableName)
+      tableName = `${schema}.${tableName}`
     }
 
     try {
@@ -201,14 +201,12 @@ export const nativeToolHandlers = {
 
       // Create table from CSV
       await service.executeQuery(`
-        CREATE OR REPLACE TABLE ${escapeIdentifier(tableName)} AS
+        CREATE OR REPLACE TABLE ${target} AS
         SELECT * FROM read_csv(${escapeString(validated.path)}${optionsStr})
       `)
 
       // Get row count
-      const countResult = await service.executeQuery(
-        `SELECT COUNT(*) as count FROM ${escapeIdentifier(tableName)}`
-      )
+      const countResult = await service.executeQuery(`SELECT COUNT(*) as count FROM ${target}`)
 
       return {
         success: true,
@@ -232,23 +230,23 @@ export const nativeToolHandlers = {
 
     // Space-aware table name (hidden feature)
     let tableName = validated.table_name
+    let target = escapeIdentifier(tableName)
     if (context?.spaceId) {
-      // Create space schema if needed
-      await service.executeQuery(`CREATE SCHEMA IF NOT EXISTS space_${context.spaceId}`)
-      tableName = `space_${context.spaceId}.${tableName}`
+      const schema = getSpaceSchema(context.spaceId)
+      await service.executeQuery(`CREATE SCHEMA IF NOT EXISTS ${schema}`)
+      target = buildQualifiedName(schema, tableName)
+      tableName = `${schema}.${tableName}`
     }
 
     try {
       // Create table from Parquet
       await service.executeQuery(`
-        CREATE OR REPLACE TABLE ${escapeIdentifier(tableName)} AS
+        CREATE OR REPLACE TABLE ${target} AS
         SELECT * FROM read_parquet(${escapeString(validated.path)})
       `)
 
       // Get row count
-      const countResult = await service.executeQuery(
-        `SELECT COUNT(*) as count FROM ${escapeIdentifier(tableName)}`
-      )
+      const countResult = await service.executeQuery(`SELECT COUNT(*) as count FROM ${target}`)
 
       return {
         success: true,
