@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.7.5] (2026-12-23)
+
+### Security
+
+- **`attach_mcp` allowlist bypass (critical)** that could start a local program; `mcpAttach` now applies the same allowlist.
+- **SQL injection in `createTableFromJSON` (high)**, reachable through `json_to_parquet`.
+- VFS `autoConnect` applies the allowlist to server names taken from SQL; attached stdio servers no longer receive the whole host environment; private addresses are blocked reliably.
+- `axios` floor raised to `^1.23.0`; lockfile refresh, 0 `npm audit` vulnerabilities.
+
+### Fixed
+
+- `createTableFromJSON` appends rows in bulk instead of one `INSERT` per row.
+- `detach_mcp` stops every process started by `attach_mcp`.
+
+**Upgrade notes** (environment variables of attached servers, stricter patterns): see [docs/CHANGELOG.md](docs/CHANGELOG.md).
+
 ## [1.7.4] (2026-12-05)
 
 ### Security (dependencies)

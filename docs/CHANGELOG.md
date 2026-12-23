@@ -5,6 +5,39 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.5] - 2026-12-23
+
+### Security
+
+Found by an internal audit; no exploitation is known to us. All earlier versions with these features are affected. Upgrade, and until then do not expose `attach_mcp`, `mcpAttach` or `json_to_parquet` to untrusted input (including an LLM that reads untrusted content).
+
+- **`attach_mcp` allowlist bypass (critical).** The allowlist was matched against the URL text, while the client connected to the parsed URL. A crafted URL could pass as an allowed server and start another local program, or reach another host. The confirmation prompt and `MCP_SANDBOX` do not cover this path. The decision is now made on the parsed URL, component by component, and ambiguous URLs are refused.
+- **`mcpAttach` had no allowlist (high).** It now applies the same policy as `attach_mcp`.
+- **SQL injection in `createTableFromJSON` (high).** Arrays and objects were inserted into the SQL text without escaping. This is reachable through `json_to_parquet` and through JSON read from attached servers, without the confirmation prompt. Values are now appended as data.
+- **Process start from SQL with VFS `autoConnect` (high, opt-in).** With `autoConnect: true` (off by default and in the bundled server) and no engine sandbox, the server name in an `mcp://` URI chose the command to start. The name must now be a plain name and its URL must be in the allowlist.
+- **Host environment passed to attached stdio servers (medium).** They now receive the MCP SDK's minimal environment, plus the variables named in `MCP_STDIO_ENV_ALLOWLIST`.
+- **Blocklist (medium).** Private and loopback addresses are blocked with any port and in IPv6; for HTTP and WebSocket URLs, also in numeric notations. This matters when the allowlist is broad.
+- **Connection pool.** An unknown URL scheme, or a failed network connection, no longer falls back to starting a local command.
+- `MCP_SECURITY_MODE=production` now applies to the attach policy: it disables the `NODE_ENV=development` bypass and requires HTTPS/WSS for network servers.
+- Dependencies: `axios` `^1.23.0` (runtime floor), `hono` 4.13.28 (through the MCP SDK); dev: `vite`, `es-toolkit`, `semver`. `npm audit` reports 0 vulnerabilities.
+
+### Fixed
+
+- `createTableFromJSON` was slow (one `INSERT` per row): 20,000 rows of 4 columns took 36.7 s and now take 0.05 s on the same machine. Columns are still `VARCHAR`; arrays and objects are stored as JSON text (they used to fail).
+- `detach_mcp` stops both processes started by `attach_mcp`; one used to keep running.
+- `attach_mcp` and `attachMCP` take the transport from the URL scheme when none is given.
+
+### Upgrade notes
+
+- Attached stdio servers that read credentials from the host environment need them listed in `MCP_STDIO_ENV_ALLOWLIST`.
+- `mcpAttach` and VFS `autoConnect` users must list their servers in `MCP_ALLOWED_SERVERS`.
+- Allowlist patterns are stricter: `scheme://name*` no longer matches `name-other`, a pattern without a port means the default port, and commands are case-sensitive. The syntax is in the README.
+- `MCPConnectionPool.getClient('mcp://name')` is refused: use `stdio://name` or a network URL.
+
+### Validation
+
+Linux x64, DuckDB `v1.5.6`: 689 passed, 27 skipped; 25 of the new tests fail on the 1.7.4 code. End-to-end check with the built server over stdio: bypass refused, allowed server attached, no process left after detach.
+
 ## [1.7.4] - 2026-12-05
 
 ### Security
