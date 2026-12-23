@@ -186,12 +186,30 @@ const NON_DESTRUCTIVE = new Set([
   ...['ATTACH', 'DETACH', 'INSTALL', 'LOAD', 'EXPORT', 'DEALLOCATE'],
 ])
 
+/**
+ * Words that can follow a column in an expression, but never a write verb:
+ * DuckDB does not accept them as an unquoted table name.
+ */
+const AFTER_COLUMN = new Set([
+  ...['IS', 'ISNULL', 'NOTNULL', 'NOT', 'IN', 'AND', 'OR', 'LIKE', 'ILIKE', 'SIMILAR', 'GLOB'],
+  ...['COLLATE', 'AT', 'AS', 'ASC', 'DESC', 'ORDER'],
+])
+
 /** `WITH x AS (DELETE …) SELECT …` and `WITH x AS (…) DELETE …`. */
 function findNestedWrite(tokens: SqlToken[]): string | null {
+  // DuckDB only accepts a nested write next to a WITH clause. `includes`, because
+  // a non-ASCII space stays attached to the word.
+  if (!tokens.some((token) => token.type === 'word' && token.text.includes('WITH'))) return null
+
   for (let i = 1; i < tokens.length - 1; i++) {
+    const { type, text } = tokens[i]
     const afterParenthesis = tokens[i - 1].text === '(' || tokens[i - 1].text === ')'
-    const isVerb = tokens[i].type === 'word' && NESTED_WRITES.has(tokens[i].text)
-    if (afterParenthesis && isVerb && tokens[i + 1].type !== 'symbol') return tokens[i].text
+    if (!afterParenthesis || type !== 'word' || !NESTED_WRITES.has(text)) continue
+    // The names of these verbs are also valid column names: (delete IS NOT NULL).
+    const next = tokens[i + 1]
+    const insertOr = text === 'INSERT' && next.text === 'OR' // INSERT OR REPLACE INTO
+    const isColumn = next.type === 'symbol' || (AFTER_COLUMN.has(next.text) && !insertOr)
+    if (!isColumn) return text
   }
   return null
 }
@@ -302,7 +320,9 @@ function assertContained(sql: string, label: string): SqlStatement {
   if (depth !== 0) throw new Error(`Invalid ${label}: unbalanced parentheses`)
 
   const write = findNestedWrite(statements[0].tokens)
-  if (write) throw new Error(`Invalid ${label}: ${write} is not allowed`)
+  if (write) {
+    throw new Error(`Invalid ${label}: ${write} is not allowed (quote it if it is a column name)`)
+  }
   return statements[0]
 }
 

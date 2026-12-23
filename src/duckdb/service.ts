@@ -737,8 +737,37 @@ export class DuckDBService {
    * Execute a SQL query and return results
    */
   async executeQuery<T = any>(sql: string, _params?: any[]): Promise<T[]> {
-    const connection = this.ensureReady()
+    return this.runQuery<T>(this.ensureReady(), sql)
+  }
 
+  /**
+   * Run `work` in a transaction, on a connection of its own: queries sent to this
+   * service in the meantime are neither part of the transaction nor undone with
+   * it. Commits when `work` resolves, rolls back when it throws. TEMP tables of
+   * the service are not visible inside. @since v1.7.7
+   */
+  async transaction<T>(work: (tx: Pick<DuckDBService, 'executeQuery'>) => Promise<T>): Promise<T> {
+    const [{ path }] = await this.executeQuery("SELECT current_setting('search_path') AS path")
+    this.ensureReady()
+    const connection = await this.instance!.connect()
+    try {
+      // Unqualified names must designate the same tables as in the service.
+      if (path) await connection.run(`SET search_path=${escapeString(path)}`)
+      await connection.run('BEGIN TRANSACTION')
+      try {
+        const result = await work({ executeQuery: (sql) => this.runQuery(connection, sql) })
+        await connection.run('COMMIT')
+        return result
+      } catch (error) {
+        await connection.run('ROLLBACK').catch(() => undefined)
+        throw error
+      }
+    } finally {
+      connection.disconnectSync()
+    }
+  }
+
+  private async runQuery<T>(connection: DuckDBConnection, sql: string): Promise<T[]> {
     // Defense-in-depth: enforced in all query paths, including library mode.
     this.enforceSandboxPolicy(sql)
 

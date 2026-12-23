@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest'
 import { DuckDBService, createDuckDBService } from './service.js'
 
 describe('DuckDBService', () => {
@@ -19,6 +19,58 @@ describe('DuckDBService', () => {
   describe('initialization', () => {
     it('should initialize successfully', () => {
       expect(service.isReady()).toBe(true)
+    })
+  })
+
+  describe('transaction', () => {
+    const rows = (sql: string) => service.executeQuery(sql)
+
+    beforeEach(async () => {
+      await rows('CREATE OR REPLACE TABLE tx_a (n INTEGER); INSERT INTO tx_a VALUES (1)')
+      await rows('CREATE OR REPLACE TABLE tx_b (n INTEGER)')
+    })
+    afterAll(async () => {
+      await rows('DROP TABLE tx_a; DROP TABLE tx_b')
+    })
+
+    it('commits and returns the result', async () => {
+      const result = await service.transaction(async (tx) => {
+        await tx.executeQuery('DELETE FROM tx_a')
+        expect(await rows('FROM tx_a')).toEqual([{ n: 1 }])
+        return 'done'
+      })
+      expect(result).toBe('done')
+      expect(await rows('FROM tx_a')).toEqual([])
+    })
+
+    it('undoes its own writes only', async () => {
+      const failing = service.transaction(async (tx) => {
+        await tx.executeQuery('DELETE FROM tx_a')
+        await rows('INSERT INTO tx_b VALUES (2)')
+        throw new Error('stop')
+      })
+      await expect(failing).rejects.toThrow('stop')
+      expect(await rows('FROM tx_a')).toEqual([{ n: 1 }])
+      expect(await rows('FROM tx_b')).toEqual([{ n: 2 }])
+    })
+
+    it('resolves names like the service, and keeps its sandbox', async () => {
+      const strict = createDuckDBService({ memory: '128MB', threads: 1, sandbox: 'strict' })
+      await strict.initialize()
+      try {
+        await strict.executeQuery('CREATE SCHEMA "o\'x"; CREATE TABLE "o\'x".t AS SELECT 3 AS n')
+        await strict.executeQuery('CREATE TABLE t AS SELECT 4 AS n; USE "o\'x"')
+        await strict.transaction(async (tx) => {
+          expect(await tx.executeQuery('FROM t')).toEqual([{ n: 3 }])
+          await expect(tx.executeQuery('INSTALL httpfs')).rejects.toThrow()
+        })
+        const reading = strict.transaction((tx) =>
+          tx.executeQuery("SELECT * FROM read_text('/etc/hostname')")
+        )
+        await expect(reading).rejects.toThrow(/disabled by configuration/)
+      } finally {
+        await strict.close()
+      }
     })
   })
 
