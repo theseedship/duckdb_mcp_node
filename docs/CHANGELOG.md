@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-next.5] - 2026-12-23
+
+Pre-release under the npm `next` tag. Same changes as 1.7.8: content of attached servers, WebSocket and TCP errors, HTTP redirects, virtual filesystem cache, standard HTTP protocol, tool limits and error flags, removal of `federate_query` and `mcp://` from the bundled server. See the 1.7.8 entry on `main` for details and upgrade notes.
+
+Validation (Linux x64, DuckDB `v2.0.1`): 913 passed, 27 skipped; sandbox network canary 3/3; `stage-npm` 9/9; build; audit scenarios replayed on the built package; `npm audit` 0 vulnerabilities.
+
 ## [2.0.0-next.4] - 2026-12-23
 
 Pre-release under the npm `next` tag. Same security fixes as 1.7.7: tool arguments, confirmation gate, `json_to_parquet`, DuckLake `rollback`. The gate also covers `INSERT`, `UPDATE`, `DELETE` and `TRUNCATE` inside a `WITH` clause, which DuckDB 2.x executes and 1.5.x refuses. See the 1.7.6 and 1.7.7 entries on `main` for details and upgrade notes.

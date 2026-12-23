@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.0.0-next.5] (2026-12-23) — pre-release (`npm i @seed-ship/duckdb-mcp-native@next`)
+
+Same security update as 1.7.8, on the DuckDB 2.0.1 line. Users of earlier 2.0.0 pre-releases should upgrade.
+
+- **Content sent by an attached server (high)** could be taken for the name of a local file, which was then read and deleted.
+- **A WebSocket or TCP server (high)** could stop or block the whole process.
+- HTTP redirects are followed only within the same server; the cache folder must be private; values in server URLs are hidden in logs and results.
+- **HTTP servers are attached with the standard MCP protocol.** A server that only has the former private endpoints can no longer be attached.
+- `federate_query` and `mcp://` addresses in SQL are removed from the bundled server, where neither worked.
+- The row limit applies to every read query, failed tool calls are flagged with `isError`, and files can be loaded into a space.
+
+Details and upgrade notes: the 1.7.8 entry in the [`main` changelog](https://github.com/theseedship/duckdb_mcp_node/blob/main/docs/CHANGELOG.md). Known issues of 2.0.0-next.1 are unchanged.
+
 ## [2.0.0-next.4] (2026-12-23) — pre-release (`npm i @seed-ship/duckdb-mcp-native@next`)
 
 Same security update as 1.7.7, on the DuckDB 2.0.1 line. Users of earlier 2.0.0 pre-releases should upgrade.

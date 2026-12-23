@@ -7,9 +7,9 @@ Native TypeScript implementation of DuckDB MCP (Model Context Protocol) server w
 
 **v1.7.5** — Security update: stricter checks when attaching MCP servers, safe JSON loading ([changes and upgrade notes](docs/CHANGELOG.md)). DuckDB is pinned to 1.5.6 (`@duckdb/node-api` `1.5.6-r.2`).
 
-> **Pre-release `2.0.0-next.4` on DuckDB 2.0.1** (`npm i @seed-ship/duckdb-mcp-native@next`): grammar opt-in per connection, new storage format, known upstream wrong-result bugs. See [CHANGELOG.md](CHANGELOG.md). `latest` stays on 1.7.x.
+> **Pre-release `2.0.0-next.5` on DuckDB 2.0.1** (`npm i @seed-ship/duckdb-mcp-native@next`): grammar opt-in per connection, new storage format, known upstream wrong-result bugs. See [CHANGELOG.md](CHANGELOG.md). `latest` stays on 1.7.x.
 
-> **Security update:** users of 1.6.2 and earlier should upgrade to 1.7.5 and enable `MCP_SECURITY_MODE=production` or `MCP_SANDBOX=strict` when SQL can be influenced by untrusted input. Restart the process after updating. Review the [security settings and compatibility changes](#security): strict mode disables external data access, including S3. We thank **Zureno** for reporting this issue through coordinated disclosure.
+> **Security update:** users of 1.6.2 and earlier should upgrade to 1.7.8 and enable `MCP_SECURITY_MODE=production` or `MCP_SANDBOX=strict` when SQL can be influenced by untrusted input. Restart the process after updating. Review the [security settings and compatibility changes](#security): strict mode disables external data access, including S3. We thank **Zureno** for reporting this issue through coordinated disclosure.
 
 ```bash
 npm install @seed-ship/duckdb-mcp-native@1.7.3
@@ -558,7 +558,7 @@ In either hardened mode, extension auto-install/auto-load and persistent secrets
 
 The sandbox governs DuckDB operations, not arbitrary Node.js code, independently configured MCP connections, or the behavior of trusted native extensions loaded at startup. Applications embedding the library must explicitly enable `MCP_SECURITY_MODE=production` or `sandbox: 'strict'`; `NODE_ENV=production` alone does not enable protection. The policy is applied by this package's `DuckDBService`: applications supplying their own DuckDB service or connection must enforce their policy on that instance. Importing tool handlers or `ComputeSession` does not harden a caller-owned connection. Work done in Node rather than in DuckDB is outside the engine sandbox; `json_to_parquet` therefore no longer creates missing directories when a sandbox is active.
 
-> The keyword-based HITL gate below only covers selected destructive DML/DDL/DCL statements. It is not a complete SQL authorization boundary. File/network access is blocked by the production engine sandbox regardless of a HITL confirmation.
+> The HITL gate below reads the text of each statement. It is not a complete SQL authorization boundary: functions with side effects, such as those of some extensions, are not covered. File/network access is blocked by the production engine sandbox regardless of a HITL confirmation.
 
 ### Attaching MCP servers
 
@@ -581,7 +581,10 @@ Attached stdio servers receive a minimal environment (`PATH`, `HOME`, …). Name
 
 ### HITL Elicitation
 
-In production mode, destructive operations (DROP, DELETE, ALTER, TRUNCATE, INSERT, UPDATE, GRANT, REVOKE) trigger a confirmation prompt via the MCP SDK's elicitation API:
+In production mode, an operation that changes or removes existing data triggers a confirmation prompt via the MCP SDK's elicitation API:
+
+- **SQL**: `DROP`, `DELETE`, `ALTER`, `TRUNCATE`, `INSERT`, `UPDATE`, `MERGE`, `COPY … FROM`, `CREATE OR REPLACE` (except `TEMP`), `CREATE TRIGGER`, `EXECUTE`, `IMPORT`, `GRANT`, `REVOKE`, also inside `WITH`, `EXPLAIN` or `PREPARE`, and any statement the server does not recognize.
+- **Tools**: `load_csv`, `load_parquet`, `create_virtual_table` and `motherduck.import_table` when the table already exists, `motherduck.share_table`, and the `rollback` action of `ducklake.snapshots`.
 
 | Scenario                                   | Behavior                     |
 | ------------------------------------------ | ---------------------------- |
