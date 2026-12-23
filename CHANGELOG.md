@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.7.7] (2026-12-23)
+
+Contains the security fixes of 1.7.6. See [docs/CHANGELOG.md](docs/CHANGELOG.md) for the upgrade notes.
+
+### Fixed
+
+- **DuckLake `rollback`** runs on a connection of its own, so a failed rollback no longer undoes the writes other requests make at the same time.
+- Reads of a column named `delete`, `update`, `insert`, `merge` or `truncate` are no longer taken for a write.
+
 ## [1.7.6] (2026-12-23)
 
 ### Security

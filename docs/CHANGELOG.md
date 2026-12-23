@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.7] - 2026-12-23
+
+Contains the security fixes of 1.7.6, whose upgrade notes apply.
+
+### Fixed
+
+- **DuckLake `rollback`** ran its transaction on the connection shared by all requests (1.7.6 only). If it failed, a write another request had made in the meantime was undone, although it had been reported as successful. The rollback now uses a connection of its own, through the new `DuckDBService.transaction()`.
+- A column named `delete`, `update`, `insert`, `merge` or `truncate` at the start of a parenthesised expression, as in `WHERE (delete IS NOT NULL)`, was taken for a write (1.7.6 only): the read was refused, or asked for a confirmation. In the few forms that remain ambiguous, quote the column name.
+
+### Upgrade notes
+
+- `rollback` refuses a temporary table or view.
+- A host application that passes its own service to the DuckLake tools must provide `transaction()` for `rollback` to work.
+
+### Validation
+
+Linux x64, DuckDB `v1.5.6`: 847 passed, 27 skipped.
+
 ## [1.7.6] - 2026-12-23
 
 ### Security
