@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { getDuckDBMcpNativeService } from '../service/DuckDBMcpNativeService.js'
+import { isServerAllowed, loadAuthConfig } from '../server/server-auth.config.js'
 
 /**
  * MCP Server Tool - Start an MCP server to expose DuckDB tables
@@ -40,6 +41,13 @@ export const mcpAttachSchema = z.object({
 
 export async function mcpAttach(params: z.infer<typeof mcpAttachSchema>) {
   const validated = mcpAttachSchema.parse(params)
+
+  // Same policy as the server's attach_mcp tool
+  const authCheck = isServerAllowed(validated.url, loadAuthConfig())
+  if (!authCheck.allowed) {
+    throw new Error(`Server attachment blocked: ${authCheck.reason} (see MCP_ALLOWED_SERVERS)`)
+  }
+
   const service = getDuckDBMcpNativeService()
 
   const resources = await service.attachMCP(validated.url, validated.alias, {

@@ -99,6 +99,21 @@ export class FederationManager {
   }
 
   /**
+   * Unregister a server and close its pooled connection, unless another alias
+   * still uses the same URL
+   */
+  async unregisterServer(alias: string): Promise<void> {
+    const server = this.servers.get(alias)
+    if (!server) return
+    this.servers.delete(alias)
+
+    const { connectionString } = server
+    if (![...this.servers.values()].some((other) => other.connectionString === connectionString)) {
+      await this.connectionPool.closeConnections(connectionString)
+    }
+  }
+
+  /**
    * List all registered servers
    */
   listServers(): Array<{ alias: string; connectionString: string; status: string }> {

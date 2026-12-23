@@ -23,6 +23,8 @@ await mcpClient.attachServer(
 )
 ```
 
+The server process does not inherit the host environment. List the variables it needs in `MCP_STDIO_ENV_ALLOWLIST` (see the README, "Attaching MCP servers").
+
 ### 2. HTTP (Client-Side)
 
 **Status**: ✅ Implemented (client-side only)
@@ -135,9 +137,9 @@ await service.initialize()
 
 // Attach multiple servers with different transports
 await service.attachMCP('stdio://python', 'local-python')
-await service.attachMCP('http://api.company.com/mcp', 'company-api', 'http')
-await service.attachMCP('ws://realtime.example.com', 'realtime', 'websocket')
-await service.attachMCP('tcp://data-server:9999', 'data', 'tcp')
+await service.attachMCP('http://api.company.com/mcp', 'company-api')
+await service.attachMCP('ws://realtime.example.com', 'realtime')
+await service.attachMCP('tcp://data-server:9999', 'data')
 
 // Query across all attached servers
 const results = await service.query(`
@@ -284,7 +286,7 @@ ATTACH 'tcp://localhost:9999' AS server (TYPE mcp);
 Equivalent in Node.js:
 
 ```typescript
-await service.attachMCP('tcp://localhost:9999', 'server', 'tcp')
+await service.attachMCP('tcp://localhost:9999', 'server')
 ```
 
 ### From Python Implementation
