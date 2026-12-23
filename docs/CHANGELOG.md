@@ -16,12 +16,12 @@ Contains the security fixes of 1.7.6, whose upgrade notes apply.
 
 ### Upgrade notes
 
-- `rollback` refuses a temporary table.
+- `rollback` refuses a temporary table or view.
 - A host application that passes its own service to the DuckLake tools must provide `transaction()` for `rollback` to work.
 
 ### Validation
 
-Linux x64, DuckDB `v1.5.6`: 842 passed, 27 skipped.
+Linux x64, DuckDB `v1.5.6`: 847 passed, 27 skipped.
 
 ## [1.7.6] - 2026-12-23
 

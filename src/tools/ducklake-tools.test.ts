@@ -285,13 +285,40 @@ describe('DuckLakeToolHandlers', () => {
       await duckdb.executeQuery('DROP TABLE other')
     })
 
-    it('refuses a temporary table, and leaves the permanent one alone', async () => {
-      await duckdb.executeQuery('CREATE TEMP TABLE items AS SELECT 5 AS id')
-      const result = await tools['ducklake.snapshots']({ ...table, action: 'rollback', version: 1 })
-      expect(result.error).toContain('temporary table')
-      expect(await ids('temp.items')).toEqual([5])
-      await duckdb.executeQuery('DROP TABLE temp.items')
-      expect(await ids()).toEqual([9])
+    describe('when a temporary object has the name of the table', () => {
+      const rollback = async (tableName: string) => {
+        const [{ files }] = await duckdb.executeQuery(
+          'SELECT files FROM ducklake_files._delta_log WHERE version = 1'
+        )
+        const additions = JSON.parse(files).map((file: { path: string }) => file.path)
+        if (tableName !== 'items') {
+          await catalog.commitTransaction(tableName, { additions, deletions: [] })
+        }
+        return tools['ducklake.snapshots']({ ...table, tableName, action: 'rollback', version: 1 })
+      }
+
+      it.each([
+        ['TABLE', 'items'],
+        ['TABLE', 'main.items'],
+        ['TABLE', 'MAIN.Items'],
+        ['VIEW', 'items'],
+        ['VIEW', 'main.items'],
+      ])('refuses a temporary %s given as %s', async (kind, name) => {
+        await duckdb.executeQuery(`CREATE TEMP ${kind} items AS SELECT 5 AS id`)
+        const result = await rollback(name)
+        await duckdb.executeQuery(`DROP ${kind} temp.items`)
+        expect(result.error).toContain('temporary table or view')
+        expect(await ids()).toEqual([9])
+      })
+
+      it('restores the permanent table when its full name is given', async () => {
+        await duckdb.executeQuery('CREATE TEMP TABLE items AS SELECT 5 AS id')
+        const result = await rollback('memory.main.items')
+        expect(await ids()).toEqual([5])
+        await duckdb.executeQuery('DROP TABLE temp.items')
+        expect(result).toMatchObject({ success: true })
+        expect(await ids()).toEqual([1])
+      })
     })
 
     it('clones a version', async () => {
