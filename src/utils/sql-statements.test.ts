@@ -44,6 +44,9 @@ describe('findDestructiveStatements', () => {
     ['WITH d AS MATERIALIZED (TRUNCATE t) SELECT 1', 'TRUNCATE'],
     ['CREATE TABLE z AS WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d', 'DELETE'],
     ["COPY (WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d) TO 'x'", 'DELETE'],
+    ['WITH d AS (DELETE FROM\u00a0t RETURNING *) SELECT * FROM d', 'DELETE'],
+    ['WITH d AS (INSERT OR REPLACE INTO t VALUES (1) RETURNING *) FROM d', 'INSERT'],
+    ['WITH d AS (UPDATE between SET a = 1 RETURNING *) FROM d', 'UPDATE'],
     ['FROBNICATE t', 'unrecognized statement FROBNICATE'],
   ])('asks for a confirmation: %s', (sql, operation) => {
     expect(operations(sql)).toEqual([operation])
@@ -56,6 +59,10 @@ describe('findDestructiveStatements', () => {
     'SELECT * REPLACE (upper(a) AS a) FROM t',
     'SELECT count(*), sum(update_count) FROM t WHERE (deleted = false)',
     'WITH x AS (SELECT 1) SELECT * FROM x;',
+    'SELECT * FROM t WHERE (delete IS NOT NULL) AND (update BETWEEN 1 AND 2)',
+    'WITH x AS (SELECT * FROM t WHERE (delete IS NOT NULL)) SELECT CAST(update AS TEXT) FROM x',
+    'WITH x AS (SELECT 1) SELECT * FROM t WHERE ("insert" OR "truncate" BETWEEN 1 AND 2)',
+    'CREATE TABLE log (update TIMESTAMP, delete BOOLEAN)',
     '(SELECT 1) UNION (SELECT 2)',
     'FROM t',
     'PIVOT t ON i',
@@ -138,6 +145,7 @@ describe('toWhereExpression', () => {
       "(type = 'a' OR id IN (SELECT id FROM t))"
     )
     expect(toWhereExpression("name = 'a;b)' -- note")).toBe("(name = 'a;b)')")
+    expect(toWhereExpression('(update IS NOT NULL)')).toBe('((update IS NOT NULL))')
   })
 
   it.each([
@@ -156,6 +164,8 @@ describe('toWhereExpression', () => {
 describe('toReadOnlySubquery', () => {
   it('wraps a query and drops the final semicolon', () => {
     expect(toReadOnlySubquery('SELECT 1;')).toBe('(SELECT 1)')
+    const columns = 'SELECT * FROM t WHERE (delete IS NOT NULL)'
+    expect(toReadOnlySubquery(columns)).toBe(`(${columns})`)
     expect(toReadOnlySubquery('WITH x AS (SELECT 1) FROM x')).toBe('(WITH x AS (SELECT 1) FROM x)')
   })
 
