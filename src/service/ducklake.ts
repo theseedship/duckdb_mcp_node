@@ -343,13 +343,19 @@ export class DuckLakeCatalog {
       .catch(() => false)
     if (exists) return managed
 
-    // The transaction would reach a permanent table of the same name instead.
-    const temporary = await this.duckdb.executeQuery(`
-      SELECT 1 FROM duckdb_tables()
-      WHERE temporary AND lower(table_name) = lower(${escapeString(tableName)})
-    `)
-    if (temporary.length > 0) {
-      throw new Error(`'${tableName}' is a temporary table: it cannot be rolled back`)
+    // DuckDB looks for `name` and `main.name` among temporary objects first. The
+    // transaction does not see them: it would reach a permanent table instead.
+    const dot = tableName.lastIndexOf('.')
+    const qualifier = tableName.slice(0, Math.max(dot, 0)).toLowerCase()
+    const name = tableName.slice(dot + 1)
+    if (['', 'main', 'temp', 'temp.main'].includes(qualifier)) {
+      const temporary = await this.duckdb.executeQuery(`
+        SELECT 1 FROM information_schema.tables
+        WHERE table_catalog = 'temp' AND lower(table_name) = lower(${escapeString(name)})
+      `)
+      if (temporary.length > 0) {
+        throw new Error(`'${tableName}' is a temporary table or view: it cannot be rolled back`)
+      }
     }
     return escapeTablePath(tableName)
   }

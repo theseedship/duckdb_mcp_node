@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Pre-release under the npm `next` tag. Same security fixes as 1.7.7: tool arguments, confirmation gate, `json_to_parquet`, DuckLake `rollback`. The gate also covers `INSERT`, `UPDATE`, `DELETE` and `TRUNCATE` inside a `WITH` clause, which DuckDB 2.x executes and 1.5.x refuses. See the 1.7.6 and 1.7.7 entries on `main` for details and upgrade notes.
 
-Validation (Linux x64, DuckDB `v2.0.1`): 849 passed, 27 skipped; type-check, lint, build; end-to-end check with the built server; `npm audit` 0 vulnerabilities.
+Validation (Linux x64, DuckDB `v2.0.1`): 854 passed, 27 skipped; type-check, lint, build; end-to-end check with the built server; `npm audit` 0 vulnerabilities.
 
 ## [2.0.0-next.3] - 2026-12-23
 
