@@ -1,165 +1,83 @@
 import { Socket } from 'net'
-import { Transport } from './transport.js'
+import { MAX_MESSAGE_BYTES, ReconnectingTransport } from './reconnecting-transport.js'
 import { MCPMessage } from './types.js'
-import { MessageFormatter } from './messages.js'
 import { logger } from '../utils/logger.js'
+
+const NEWLINE = 0x0a
 
 /**
  * TCP transport implementation for network MCP communication
  * Compatible with C++ duckdb_mcp TCP mode
  */
-export class TCPTransport extends Transport {
+export class TCPTransport extends ReconnectingTransport {
   private host: string
   private port: number
   private socket?: Socket
-  private connected = false
-  private buffer = ''
-  private messageQueue: MCPMessage[] = []
-  private waitingResolvers: Array<(value: IteratorResult<MCPMessage>) => void> = []
-  private reconnectAttempts = 0
-  private maxReconnectAttempts = 5
-  private reconnectDelay = 1000
+  // Bytes of the message being received. Decoded only once complete, because a
+  // character can be split between two packets.
+  private partial: Buffer[] = []
+  private partialBytes = 0
   private keepAliveInterval?: ReturnType<typeof setInterval>
 
   constructor(host: string, port: number) {
     super()
     this.host = host
     this.port = port
-    this.formatter = new MessageFormatter()
   }
 
-  async connect(): Promise<void> {
-    if (this.connected) {
-      return
-    }
-
+  protected open(): Promise<void> {
     return new Promise((resolve, reject) => {
-      this.socket = new Socket()
+      const socket = new Socket()
+      this.socket = socket
+      this.partial = []
+      this.partialBytes = 0
+      // A socket that was replaced or closed on purpose no longer drives the state.
+      const isCurrent = () => this.socket === socket
 
       // Set socket options
-      this.socket.setKeepAlive(true, 60000) // Keep-alive every 60 seconds
-      this.socket.setNoDelay(true) // Disable Nagle algorithm for lower latency
+      socket.setKeepAlive(true, 60000) // Keep-alive every 60 seconds
+      socket.setNoDelay(true) // Disable Nagle algorithm for lower latency
 
-      // Connection timeout
       const connectTimeout = setTimeout(() => {
-        this.socket?.destroy()
         reject(new Error(`Connection timeout to ${this.host}:${this.port}`))
-      }, 10000) // 10 second timeout
+        socket.destroy()
+      }, this.connectTimeout)
 
-      this.socket.connect(this.port, this.host, () => {
+      socket.connect(this.port, this.host, () => {
         clearTimeout(connectTimeout)
-        this.connected = true
-        this.reconnectAttempts = 0
-        this.reconnectDelay = 1000
+        if (!isCurrent()) return
         this.startKeepAlive()
-
-        // Send initialization message
-        this.send({
-          jsonrpc: '2.0',
-          method: 'initialize',
-          params: {
-            protocolVersion: '1.0.0',
-            capabilities: {
-              resources: true,
-              tools: true,
-            },
-          },
-          id: 'init',
-        })
-          .then(() => {
-            logger.info(`✅ Connected to TCP MCP server at ${this.host}:${this.port}`)
-            resolve()
-          })
-          .catch(reject)
+        this.handleOpen().then(resolve, reject)
       })
 
       // Handle incoming data
-      this.socket.on('data', (chunk: Buffer) => {
-        this.buffer += chunk.toString('utf-8')
-        this.processBuffer()
+      socket.on('data', (chunk: Buffer) => {
+        if (isCurrent()) this.processChunk(chunk)
       })
 
       // Handle errors
-      this.socket.on('error', (error: Error) => {
-        logger.error('TCP socket error:', error)
-        // Emit error event for EventEmitter interface
-        this.emit('error', error)
-        if (!this.connected) {
-          clearTimeout(connectTimeout)
-          reject(new Error(`Failed to connect: ${error.message}`))
-        }
+      socket.on('error', (error: Error) => {
+        clearTimeout(connectTimeout)
+        reject(new Error(`Failed to connect: ${error.message}`))
+        if (isCurrent()) this.reportError(error)
       })
 
       // Handle connection close
-      this.socket.on('close', (hadError: boolean) => {
-        const wasConnected = this.connected
-        this.connected = false
-        this.stopKeepAlive()
+      socket.on('close', () => {
         clearTimeout(connectTimeout)
-
-        if (hadError) {
-          logger.error('TCP connection closed with error')
-        } else {
-          logger.info('TCP connection closed')
-        }
-
-        // Attempt reconnection if it was previously connected
-        if (wasConnected && this.reconnectAttempts < this.maxReconnectAttempts) {
-          this.attemptReconnect()
-        } else {
-          this.resolveWaitingIterators(true)
-        }
-      })
-
-      // Handle connection end
-      this.socket.on('end', () => {
-        logger.info('TCP connection ended by server')
-      })
-
-      // Handle timeout
-      this.socket.on('timeout', () => {
-        logger.warn('TCP socket timeout - connection may be stale')
-        // Send a ping to check if connection is still alive
-        this.sendPing().catch(() => {
-          this.socket?.destroy()
-        })
+        reject(new Error('Failed to connect: connection closed'))
+        if (!isCurrent()) return
+        this.stopKeepAlive()
+        this.handleClose()
       })
     })
   }
 
-  async disconnect(): Promise<void> {
-    if (!this.connected && !this.socket) {
-      return
-    }
-
+  protected closeConnection(): void {
     this.stopKeepAlive()
-    this.connected = false
-
-    // Disable auto-reconnect
-    this.reconnectAttempts = this.maxReconnectAttempts
-
-    if (this.socket) {
-      // Send disconnect notification if connected
-      if (this.connected) {
-        try {
-          await this.send({
-            jsonrpc: '2.0',
-            method: 'disconnect',
-            params: {},
-            id: 'disconnect',
-          })
-        } catch {
-          // Ignore send errors during disconnect
-        }
-      }
-
-      // Close the socket
-      this.socket.destroy()
-      this.socket = undefined
-    }
-
-    this.resolveWaitingIterators(true)
-    logger.info(`✅ Disconnected from TCP MCP server`)
+    const socket = this.socket
+    this.socket = undefined
+    socket?.destroy()
   }
 
   async send(message: MCPMessage): Promise<void> {
@@ -185,54 +103,33 @@ export class TCPTransport extends Transport {
     })
   }
 
-  async *receive(): AsyncIterator<MCPMessage> {
-    while (this.connected || this.messageQueue.length > 0) {
-      // If we have messages in queue, yield them
-      if (this.messageQueue.length > 0) {
-        const message = this.messageQueue.shift()
-        if (message) {
-          yield message
-        }
-      } else {
-        // Wait for next message
-        const result = await this.waitForMessage()
-        if (result.done) {
-          return
-        }
-        yield result.value
-      }
-    }
-  }
-
   isConnected(): boolean {
     return this.connected && !this.socket?.destroyed && this.socket?.writable === true
   }
 
   /**
-   * Process the input buffer and extract complete messages
+   * Extract the complete newline-delimited messages, keep the rest for later
    */
-  private processBuffer(): void {
-    // Split buffer by newlines to find complete messages
-    const lines = this.buffer.split('\n')
+  private processChunk(chunk: Buffer): void {
+    let start = 0
+    for (;;) {
+      const newline = chunk.indexOf(NEWLINE, start)
+      const part = chunk.subarray(start, newline === -1 ? undefined : newline)
+      this.partial.push(part)
+      this.partialBytes += part.length
 
-    // Keep the last incomplete line in the buffer
-    this.buffer = lines.pop() || ''
-
-    // Process complete lines
-    for (const line of lines) {
-      if (line.trim()) {
-        try {
-          const message = this.formatter.parseMessage(line)
-          this.messageQueue.push(message)
-          this.resolveWaitingIterators(false)
-          // Emit message event for EventEmitter interface
-          this.emit('message', message)
-        } catch (error) {
-          logger.error('Failed to parse TCP message:', error)
-          // Emit error event for EventEmitter interface
-          this.emit('error', error)
-        }
+      if (this.partialBytes > MAX_MESSAGE_BYTES) {
+        this.partial = []
+        this.fail(new Error(`Message larger than ${MAX_MESSAGE_BYTES} bytes`))
+        return
       }
+      if (newline === -1) return
+
+      const line = Buffer.concat(this.partial).toString('utf-8')
+      this.partial = []
+      this.partialBytes = 0
+      start = newline + 1
+      if (line.trim()) this.handleMessage(line)
     }
   }
 
@@ -275,73 +172,6 @@ export class TCPTransport extends Transport {
       params: { timestamp: Date.now() },
       id: `ping-${Date.now()}`,
     })
-  }
-
-  /**
-   * Attempt to reconnect with exponential backoff
-   */
-  private async attemptReconnect(): Promise<void> {
-    this.reconnectAttempts++
-
-    logger.info(
-      `Attempting TCP reconnection ${this.reconnectAttempts}/${this.maxReconnectAttempts} in ${this.reconnectDelay}ms...`
-    )
-
-    setTimeout(async () => {
-      try {
-        await this.connect()
-        logger.info('✅ TCP reconnected successfully')
-      } catch (error) {
-        logger.error('TCP reconnection failed:', error)
-
-        // Exponential backoff with max delay of 30 seconds
-        this.reconnectDelay = Math.min(this.reconnectDelay * 2, 30000)
-
-        if (this.reconnectAttempts < this.maxReconnectAttempts) {
-          this.attemptReconnect()
-        } else {
-          logger.error('Max TCP reconnection attempts reached')
-          this.resolveWaitingIterators(true)
-        }
-      }
-    }, this.reconnectDelay)
-  }
-
-  /**
-   * Wait for the next message
-   */
-  private waitForMessage(): Promise<IteratorResult<MCPMessage>> {
-    return new Promise((resolve) => {
-      if (this.messageQueue.length > 0) {
-        const message = this.messageQueue.shift()
-        if (message) {
-          resolve({ value: message, done: false })
-        }
-      } else if (!this.connected) {
-        resolve({ done: true, value: undefined })
-      } else {
-        this.waitingResolvers.push(resolve)
-      }
-    })
-  }
-
-  /**
-   * Resolve waiting iterators when new messages arrive or connection closes
-   */
-  private resolveWaitingIterators(done: boolean): void {
-    while (this.waitingResolvers.length > 0 && (done || this.messageQueue.length > 0)) {
-      const resolver = this.waitingResolvers.shift()
-      if (!resolver) continue
-
-      if (done) {
-        resolver({ done: true, value: undefined })
-      } else if (this.messageQueue.length > 0) {
-        const message = this.messageQueue.shift()
-        if (message) {
-          resolver({ value: message, done: false })
-        }
-      }
-    }
   }
 
   /**

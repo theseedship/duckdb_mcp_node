@@ -1,6 +1,7 @@
 import { DuckDBService } from '../duckdb/service.js'
 import { escapeIdentifier, escapeFilePath } from '../utils/sql-escape.js'
 import { logger } from '../utils/logger.js'
+import { TempFile } from '../utils/temp-file.js'
 
 /**
  * Resource types that can be mapped to DuckDB tables
@@ -85,10 +86,9 @@ export class ResourceMapper {
     mimeType?: string,
     serverAlias?: string
   ): Promise<MappedResource> {
-    // Handle special case: Parquet file reference object from MCPClient
-    if (data && typeof data === 'object' && data.type === 'parquet' && data.path) {
-      // This is a Parquet file reference, not JSON data
-      return this.handleParquetFileReference(resourceUri, tableName, data.path, serverAlias)
+    // Handle special case: Parquet data saved to a file by MCPClient
+    if (data instanceof TempFile) {
+      return this.mapParquetFile(resourceUri, tableName, data, serverAlias)
     }
 
     const resourceType = this.detectResourceType(
@@ -183,18 +183,14 @@ export class ResourceMapper {
     }
 
     // Write to temporary file and load
-    const tempFile = `/tmp/mcp_resource_${Date.now()}.csv`
-    const fs = await import('fs/promises')
-
+    const file = await TempFile.create('csv', csvContent)
     try {
-      await fs.writeFile(tempFile, csvContent)
       await this.duckdb.executeQuery(`
         CREATE OR REPLACE TABLE ${escapeIdentifier(tableName)} AS 
-        SELECT * FROM read_csv_auto(${escapeFilePath(tempFile)})
+        SELECT * FROM read_csv_auto(${escapeFilePath(file.path)})
       `)
     } finally {
-      // Clean up temp file
-      await fs.unlink(tempFile).catch(() => {})
+      await file.remove()
     }
   }
 
@@ -202,52 +198,36 @@ export class ResourceMapper {
    * Map Parquet data to a DuckDB table
    */
   private async mapParquetResource(tableName: string, data: any): Promise<void> {
-    // Parquet data should be a file path or URL
-    if (typeof data === 'string') {
+    // Never a path or a URL: the text would come from the server.
+    if (!Buffer.isBuffer(data)) {
+      throw new Error('Invalid data format for Parquet resource')
+    }
+    await this.loadParquetFile(tableName, await TempFile.create('parquet', data))
+  }
+
+  /** Load a Parquet file into a table, then delete the file. */
+  private async loadParquetFile(tableName: string, file: TempFile): Promise<void> {
+    try {
       await this.duckdb.executeQuery(`
         CREATE OR REPLACE TABLE ${escapeIdentifier(tableName)} AS 
-        SELECT * FROM read_parquet(${escapeFilePath(data)})
+        SELECT * FROM read_parquet(${escapeFilePath(file.path)})
       `)
-    } else if (Buffer.isBuffer(data)) {
-      // If it's binary data, write to temp file
-      const tempFile = `/tmp/mcp_resource_${Date.now()}.parquet`
-      const fs = await import('fs/promises')
-
-      try {
-        await fs.writeFile(tempFile, data)
-        await this.duckdb.executeQuery(`
-          CREATE OR REPLACE TABLE ${escapeIdentifier(tableName)} AS 
-          SELECT * FROM read_parquet(${escapeFilePath(tempFile)})
-        `)
-      } finally {
-        await fs.unlink(tempFile).catch(() => {})
-      }
-    } else {
-      throw new Error('Invalid data format for Parquet resource')
+    } finally {
+      await file.remove()
     }
   }
 
   /**
-   * Handle Parquet file reference from MCPClient
+   * Map Parquet data that MCPClient saved to a file
    */
-  private async handleParquetFileReference(
+  private async mapParquetFile(
     resourceUri: string,
     tableName: string,
-    filePath: string,
+    file: TempFile,
     serverAlias?: string
   ): Promise<MappedResource> {
     try {
-      // Create table from Parquet file
-      await this.duckdb.executeQuery(`
-        CREATE OR REPLACE TABLE ${escapeIdentifier(tableName)} AS 
-        SELECT * FROM read_parquet(${escapeFilePath(filePath)})
-      `)
-
-      // Clean up temp file after loading
-      const fs = await import('fs/promises')
-      await fs.unlink(filePath).catch(() => {
-        logger.warn(`Could not delete temp Parquet file: ${filePath}`)
-      })
+      await this.loadParquetFile(tableName, file)
 
       // Get table metadata
       const columns = await this.duckdb.getTableColumns(tableName)

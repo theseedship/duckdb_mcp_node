@@ -7,7 +7,13 @@ import { MCPConnectionPool } from '../federation/ConnectionPool.js'
 import { VirtualFilesystem } from '../filesystem/VirtualFilesystem.js'
 import { ResourceRegistry } from '../federation/ResourceRegistry.js'
 import { mcpAttach } from '../tools/duckdb-mcp-tools.js'
-import { getStdioParameters, parseServerUrl, resolveServerTarget } from './server-url.js'
+import {
+  getRequestTarget,
+  getStdioParameters,
+  parseServerUrl,
+  redactServerUrl,
+  resolveServerTarget,
+} from './server-url.js'
 
 describe('server URLs', () => {
   afterEach(() => vi.unstubAllEnvs())
@@ -19,6 +25,23 @@ describe('server URLs', () => {
     }
     expect(params('stdio://python?args=-m,server')).toEqual(['python', ['-m', 'server']])
     expect(params('stdio:///usr/bin/node?args=a.js')).toEqual(['/usr/bin/node', ['a.js']])
+  })
+
+  it('sends header parameters as headers only', () => {
+    const target = resolveServerTarget('https://host/mcp?header_X-Api-Key=secret&v=1', 'http')
+    expect(getRequestTarget(target)).toEqual({
+      url: 'https://host/mcp?v=1',
+      headers: { 'X-Api-Key': 'secret' },
+    })
+  })
+
+  it('hides parameter values in the displayed URL', () => {
+    expect(redactServerUrl('https://host/mcp?header_X-Api-Key=secret&v=1#x')).toBe(
+      'https://host/mcp?header_X-Api-Key=***&v=***'
+    )
+    expect(redactServerUrl('stdio://npx?args=--token,secret')).toBe('stdio://npx?args=***')
+    expect(redactServerUrl('tcp://host:9999')).toBe('tcp://host:9999')
+    expect(redactServerUrl('https://user:secret@host/')).toBe('(invalid server URL)')
   })
 
   it('refuses a transport that does not match the scheme', () => {
@@ -82,6 +105,17 @@ describe.skipIf(process.platform === 'win32')('no unintended process start', () 
       await expect(mcpAttach({ url, alias: 'a' })).rejects.toThrow(/attachment blocked/)
     }
     expect(started()).toBe(false)
+  })
+
+  it('the pool reports the connection error after its retries', async () => {
+    const pool = new MCPConnectionPool({ retryAttempts: 2, retryDelay: 1 })
+    try {
+      await expect(pool.getClient('tcp://127.0.0.1:1?key=secret')).rejects.toThrow(
+        /tcp:\/\/127\.0\.0\.1:1\?key=\*\*\* after 2 attempts: .*ECONNREFUSED/
+      )
+    } finally {
+      await pool.close()
+    }
   })
 
   it('the pool starts a command only for stdio URLs', async () => {

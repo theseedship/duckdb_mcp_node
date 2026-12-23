@@ -20,6 +20,18 @@ export abstract class Transport extends EventEmitter {
   constructor() {
     super()
   }
+
+  /**
+   * Log an error and emit it as an `error` event. Without a listener, Node.js
+   * would throw that event and stop the process, so it is only logged.
+   */
+  protected reportError(error: unknown): void {
+    // The message only: an HTTP error object also holds the request headers.
+    logger.error('MCP transport error:', error instanceof Error ? error.message : error)
+    if (this.listenerCount('error') > 0) {
+      this.emit('error', error)
+    }
+  }
 }
 
 /**

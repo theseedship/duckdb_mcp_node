@@ -2,6 +2,7 @@ import { DuckDBService } from '../duckdb/service.js'
 import { MCPConnectionPool } from './ConnectionPool.js'
 import { ResourceRegistry } from './ResourceRegistry.js'
 import { logger } from '../utils/logger.js'
+import { TempFile } from '../utils/temp-file.js'
 import { escapeIdentifier, escapeFilePath } from '../utils/sql-escape.js'
 import { openComputeSession, type ComputeSession } from '../compute-session.js'
 
@@ -316,39 +317,21 @@ export class QueryRouter {
       await this.duckdb.createTableFromJSON(tempTableName, data)
     } else if (typeof data === 'string') {
       // CSV or text data
-      const crypto = await import('crypto')
-      const randomBytes = crypto.randomBytes(16).toString('hex')
-      const tempFile = `/tmp/federation_${Date.now()}_${randomBytes}.csv`
-      const fs = await import('fs/promises')
-
+      const file = await TempFile.create('csv', data)
       try {
-        await fs.writeFile(tempFile, data)
-        const sql = `CREATE TEMP TABLE ${escapeIdentifier(tempTableName)} AS SELECT * FROM read_csv_auto(${escapeFilePath(tempFile)})`
+        const sql = `CREATE TEMP TABLE ${escapeIdentifier(tempTableName)} AS SELECT * FROM read_csv_auto(${escapeFilePath(file.path)})`
         await exec(sql)
       } finally {
-        try {
-          await fs.unlink(tempFile)
-        } catch {
-          // Ignore cleanup errors
-        }
+        await file.remove()
       }
     } else if (Buffer.isBuffer(data)) {
       // Binary data (e.g., Parquet)
-      const crypto = await import('crypto')
-      const randomBytes = crypto.randomBytes(16).toString('hex')
-      const tempFile = `/tmp/federation_${Date.now()}_${randomBytes}.parquet`
-      const fs = await import('fs/promises')
-
+      const file = await TempFile.create('parquet', data)
       try {
-        await fs.writeFile(tempFile, data)
-        const sql = `CREATE TEMP TABLE ${escapeIdentifier(tempTableName)} AS SELECT * FROM read_parquet(${escapeFilePath(tempFile)})`
+        const sql = `CREATE TEMP TABLE ${escapeIdentifier(tempTableName)} AS SELECT * FROM read_parquet(${escapeFilePath(file.path)})`
         await exec(sql)
       } finally {
-        try {
-          await fs.unlink(tempFile)
-        } catch {
-          // Ignore cleanup errors
-        }
+        await file.remove()
       }
     } else {
       throw new Error(`Unsupported data type for temp table creation`)

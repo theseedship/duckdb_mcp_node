@@ -14,16 +14,6 @@ vi.mock('../utils/logger', () => ({
   },
 }))
 
-// Mock fs/promises for temp file operations
-vi.mock('fs/promises', () => ({
-  default: {
-    writeFile: vi.fn().mockResolvedValue(undefined),
-    unlink: vi.fn().mockResolvedValue(undefined),
-  },
-  writeFile: vi.fn().mockResolvedValue(undefined),
-  unlink: vi.fn().mockResolvedValue(undefined),
-}))
-
 describe('QueryRouter', () => {
   let router: QueryRouter
   let mockDuckDB: any

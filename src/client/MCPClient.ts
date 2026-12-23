@@ -4,8 +4,14 @@ import { DuckDBService } from '../duckdb/service.js'
 import { HTTPTransport, WebSocketTransport, TCPTransport } from '../protocol/index.js'
 import { logger } from '../utils/logger.js'
 import { escapeIdentifier, escapeString } from '../utils/sql-escape.js'
+import { TempFile } from '../utils/temp-file.js'
 import { SDKTransportAdapter } from '../protocol/sdk-transport-adapter.js'
-import { getStdioParameters, resolveServerTarget, type ServerTransport } from './server-url.js'
+import {
+  getRequestTarget,
+  getStdioParameters,
+  resolveServerTarget,
+  type ServerTransport,
+} from './server-url.js'
 
 /**
  * Configuration for MCP Client
@@ -97,38 +103,16 @@ export class MCPClient {
         }
 
         case 'http': {
-          // Parse HTTP URL and headers
-          const { url: urlParts } = resolveServerTarget(url, transport)
-          const headers: Record<string, string> = {}
-
-          // Extract headers from URL params if present
-          urlParts.searchParams.forEach((value, key) => {
-            if (key.startsWith('header_')) {
-              headers[key.replace('header_', '')] = value
-            }
-          })
-
-          // Create HTTP transport and wrap with SDK adapter
-          const httpTransport = new HTTPTransport(url, headers)
-          clientTransport = new SDKTransportAdapter(httpTransport)
+          const target = getRequestTarget(resolveServerTarget(url, transport))
+          clientTransport = new SDKTransportAdapter(new HTTPTransport(target.url, target.headers))
           break
         }
 
         case 'websocket': {
-          // Parse WebSocket URL and headers
-          const { url: urlParts } = resolveServerTarget(url, transport)
-          const headers: Record<string, string> = {}
-
-          // Extract headers from URL params if present
-          urlParts.searchParams.forEach((value, key) => {
-            if (key.startsWith('header_')) {
-              headers[key.replace('header_', '')] = value
-            }
-          })
-
-          // Create WebSocket transport and wrap with SDK adapter
-          const wsTransport = new WebSocketTransport(url, headers)
-          clientTransport = new SDKTransportAdapter(wsTransport)
+          const target = getRequestTarget(resolveServerTarget(url, transport))
+          clientTransport = new SDKTransportAdapter(
+            new WebSocketTransport(target.url, target.headers)
+          )
           break
         }
 
@@ -298,11 +282,7 @@ export class MCPClient {
 
         // For Parquet files, save to temp file for DuckDB to read
         if (mimeType.includes('parquet') || resourceUri.endsWith('.parquet')) {
-          const tempFile = `/tmp/mcp_parquet_${Date.now()}_${Math.random().toString(36).slice(2)}.parquet`
-          const fs = await import('fs/promises')
-
-          await fs.writeFile(tempFile, binaryData)
-          data = { type: 'parquet', path: tempFile }
+          data = await TempFile.create('parquet', binaryData)
         } else {
           // Return raw binary data for other types
           data = { type: 'binary', data: binaryData }
@@ -331,7 +311,7 @@ export class MCPClient {
       // Update cache - but don't cache temp file references
       if (this.config.cacheEnabled) {
         // Don't cache Parquet file references as the temp file will be deleted
-        if (!(data && typeof data === 'object' && data.type === 'parquet' && data.path)) {
+        if (!(data instanceof TempFile)) {
           this.resourceCache.set(cacheKey, {
             data,
             timestamp: Date.now(),
@@ -373,36 +353,21 @@ export class MCPClient {
       await this.duckdb.createTableFromJSON(tableName, data)
     } else if (typeof data === 'string') {
       // CSV or text data - write to temp file and load
-      const tempFile = `/tmp/mcp_${Date.now()}_${Math.random().toString(36).slice(2)}.csv`
-      const fs = await import('fs/promises')
-
+      const file = await TempFile.create('csv', data)
       try {
-        await fs.writeFile(tempFile, data)
-
         // Create table directly from CSV file
-        const sql = `CREATE OR REPLACE TABLE ${escapeIdentifier(tableName)} AS SELECT * FROM read_csv_auto(${escapeString(tempFile)})`
+        const sql = `CREATE OR REPLACE TABLE ${escapeIdentifier(tableName)} AS SELECT * FROM read_csv_auto(${escapeString(file.path)})`
         await this.duckdb.executeQuery(sql)
       } finally {
-        // Clean up temp file
-        try {
-          await fs.unlink(tempFile)
-        } catch {
-          // Ignore cleanup errors
-        }
+        await file.remove()
       }
-    } else if (data && typeof data === 'object' && data.type === 'parquet') {
-      // Parquet file already saved to temp location
+    } else if (data instanceof TempFile) {
+      // Parquet data, saved by readResource()
       try {
         const sql = `CREATE OR REPLACE TABLE ${escapeIdentifier(tableName)} AS SELECT * FROM read_parquet(${escapeString(data.path)})`
         await this.duckdb.executeQuery(sql)
       } finally {
-        // Clean up temp file
-        const fs = await import('fs/promises')
-        try {
-          await fs.unlink(data.path)
-        } catch {
-          // Ignore cleanup errors
-        }
+        await data.remove()
       }
     } else if (data && typeof data === 'object' && data.type === 'binary') {
       // Other binary formats not yet supported
