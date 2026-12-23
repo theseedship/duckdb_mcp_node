@@ -5,6 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.6] - 2026-12-23
+
+### Security
+
+Found by the same internal audit as 1.7.5; no exploitation is known to us. All earlier versions with these features are affected. Upgrade, and until then do not let untrusted input (including an LLM that reads untrusted content) choose the arguments of these tools.
+
+- **SQL injection through tool arguments (high).** The MCP SDK does not check arguments against the tool's schema, and some were placed in the SQL text as they were: `limit` in `query_duckdb` and `query_hybrid`; `filter` in the graph tools, including the exported handlers; names, paths, versions and S3 settings in the DuckLake tools; names, token and endpoint in the MotherDuck tools; the table name in `mcpCreateVirtualTable`; the query in `export_data` and `exportToFile`. They could run another statement without the confirmation prompt. They are now validated or escaped. The engine sandbox still blocked files and network in production mode.
+- **Confirmation gate (high).** In production mode the gate searched the SQL for a few keywords, so several ordinary ways to change or remove data were not covered, while a harmless string containing a keyword was blocked. It now splits the text into statements the way DuckDB does and looks at what each one does; an unknown or ambiguous statement asks for a confirmation. The README lists what is covered.
+- **Tools that replace a table (medium).** In production mode, `load_csv`, `load_parquet`, `create_virtual_table` and `motherduck.import_table` ask before replacing an existing table; `motherduck.share_table` and the DuckLake `rollback` always ask.
+- `json_to_parquet` replaced the table named by `table_name`, even when the export then failed. It now always uses a private working table and removes it.
+- `ducklake.time_travel` runs a single read-only query.
+
+### Fixed
+
+- **DuckLake `rollback`** emptied the table and reported success when the version recorded no data file. It now restores the table and writes the log in one transaction. It refuses, and changes nothing, when the version records no file or only part of the table's files.
+- DuckLake `clone` and `time_travel` generated invalid SQL. They now read the data files directly and keep column names and types. Default values of the DuckLake tools are applied.
+
+### Upgrade notes
+
+- **New confirmations in production mode.** Clients without elicitation support are refused for the operations listed in the README, for example `CREATE OR REPLACE TABLE` or `load_csv` over an existing table.
+- `json_to_parquet` ignores `table_name`. To keep the data in a table, use `load_parquet` on the result.
+- `limit` must be a non-negative integer. A graph `filter` must be a single SQL expression; subqueries are still allowed. Do not build it from untrusted text.
+- DuckLake and MotherDuck names must be plain names (letters, digits, `_`, `-`; `schema.table` for tables).
+- `MotherDuckService` and `DuckLakeService` now throw on an invalid name instead of sending it to DuckDB.
+
+### Validation
+
+Linux x64, DuckDB `v1.5.6`: 830 passed, 27 skipped. The new end-to-end tests drive the real server with an MCP client; 18 of 27 fail on the 1.7.5 code. The statement splitting was compared with DuckDB's own parser on 860,000 generated texts per engine version (1.5.6 and 2.0.1), of which more than 60,000 were valid SQL each time, with no undetected difference.
+
 ## [1.7.5] - 2026-12-23
 
 ### Security

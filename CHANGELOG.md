@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.7.6] (2026-12-23)
+
+### Security
+
+- **SQL injection through tool arguments (high):** the row limit of `query_duckdb` and `query_hybrid`, the `filter` of the graph tools, and the names and settings of the DuckLake and MotherDuck tools are now validated or escaped.
+- **Confirmation gate (high):** in production mode, more ordinary SQL forms that change or remove data now ask for a confirmation, and so do tools that replace an existing table.
+- `json_to_parquet` no longer writes to a table named by the caller.
+
+### Fixed
+
+- DuckLake `rollback` restores the table in one transaction, or refuses and leaves it unchanged; it could empty the table and report success. `clone` and `time_travel` no longer generate invalid SQL.
+
+**Upgrade notes** (new confirmations, stricter arguments): see [docs/CHANGELOG.md](docs/CHANGELOG.md).
+
 ## [1.7.5] (2026-12-23)
 
 ### Security
