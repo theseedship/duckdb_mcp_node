@@ -4,10 +4,7 @@ import { createDuckDBService, DuckDBService } from '../duckdb/service.js'
 import { MCPClient } from '../client/MCPClient.js'
 import * as fs from 'fs/promises'
 import * as path from 'path'
-import { fileURLToPath } from 'url'
-
-const __filename = fileURLToPath(import.meta.url)
-const __dirname = path.dirname(__filename)
+import { tmpdir } from 'os'
 
 describe('MCP Server Integration Tests', () => {
   let server: DuckDBMCPServer
@@ -16,8 +13,7 @@ describe('MCP Server Integration Tests', () => {
 
   beforeAll(async () => {
     // Create test data directory
-    testDataDir = path.join(__dirname, '../../test-data')
-    await fs.mkdir(testDataDir, { recursive: true })
+    testDataDir = await fs.mkdtemp(path.join(tmpdir(), 'duckdb-mcp-integration-'))
 
     // Create real DuckDB instance
     duckdb = createDuckDBService({

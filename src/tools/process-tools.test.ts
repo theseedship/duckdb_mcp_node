@@ -7,14 +7,11 @@ import { DuckDBService } from '../duckdb/service.js'
 import { handleProcessDescribe, handleProcessCompose } from './process-tools.js'
 import * as fs from 'fs'
 import * as path from 'path'
-import { fileURLToPath } from 'url'
-
-const __filename = fileURLToPath(import.meta.url)
-const __dirname = path.dirname(__filename)
+import { tmpdir } from 'os'
 
 describe('Process Mining Tools', () => {
   let duckdb: DuckDBService
-  const testDataDir = path.join(__dirname, '../../test-data/process')
+  const testDataDir = fs.mkdtempSync(path.join(tmpdir(), 'duckdb-mcp-process-'))
 
   beforeAll(async () => {
     // Initialize DuckDB
@@ -24,11 +21,6 @@ describe('Process Mining Tools', () => {
     })
     await duckdb.initialize()
 
-    // Create test data directory
-    if (!fs.existsSync(testDataDir)) {
-      fs.mkdirSync(testDataDir, { recursive: true })
-    }
-
     // Create mock parquet files
     await createMockProcessSummary(duckdb, testDataDir)
     await createMockProcessSteps(duckdb, testDataDir)
@@ -37,6 +29,7 @@ describe('Process Mining Tools', () => {
 
   afterAll(async () => {
     await duckdb.close()
+    fs.rmSync(testDataDir, { recursive: true, force: true })
   })
 
   describe('process.describe', () => {
