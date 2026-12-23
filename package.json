@@ -1,6 +1,6 @@
 {
   "name": "@seed-ship/duckdb-mcp-native",
-  "version": "2.0.0-next.5",
+  "version": "2.0.0-next.6",
   "description": "Native Node.js/TypeScript implementation of DuckDB MCP extension",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -160,7 +160,7 @@
   },
   "homepage": "https://github.com/theseedship/duckdb_mcp_node#readme",
   "dependencies": {
-    "@duckdb/node-api": "2.0.1-r.1",
+    "@duckdb/node-api": "2.0.1-r.2",
     "@modelcontextprotocol/sdk": "^1.32.1",
     "axios": "^1.23.0",
     "dotenv": "^17.4.2",

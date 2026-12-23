@@ -2,7 +2,7 @@ import { DuckDBInstance, DuckDBConnection } from '@duckdb/node-api'
 import { z } from 'zod'
 import { performance } from 'perf_hooks'
 import { escapeIdentifier, escapeString, escapeFilePath } from '../utils/sql-escape.js'
-import { toReadOnlySubquery } from '../utils/sql-statements.js'
+import { findExternalAccess, toReadOnlySubquery } from '../utils/sql-statements.js'
 import { logger } from '../utils/logger.js'
 import { isProductionSecurityMode } from '../utils/security-mode.js'
 import { VirtualFilesystem, VirtualFilesystemConfig } from '../filesystem/index.js'
@@ -59,6 +59,15 @@ function jsonValueToText(value: unknown): string | null {
   if (typeof value === 'object') return JSON.stringify(value)
   return String(value)
 }
+
+/**
+ * Optimizer passes of DuckDB 2.0.1 that return wrong results for some LEFT JOIN:
+ * `statistics_propagation` (duckdb#27641, fixed upstream but not released) and
+ * `outer_join_simplification` (duckdb#27652, open). An instance option, so that
+ * every connection gets it before the sandbox locks the configuration.
+ * service.left-join.test.ts fails once the engine no longer needs it. @since v2.0.0
+ */
+export const UNSAFE_OPTIMIZERS = 'statistics_propagation,outer_join_simplification'
 
 /**
  * DuckDB service for executing queries and managing connections
@@ -123,6 +132,7 @@ export class DuckDBService {
       const instanceConfig: Record<string, string> = {
         max_memory: this.config.memory,
         threads: this.config.threads.toString(),
+        disabled_optimizers: UNSAFE_OPTIMIZERS,
       }
 
       // Secret Manager settings become immutable after the first secret is used.
@@ -315,138 +325,13 @@ export class DuckDBService {
    */
   private enforceSandboxPolicy(sql: string): void {
     if (this._sandboxLevel === 'off') return
-    // Inspect statement-leading tokens only. Keywords in data, quoted identifiers
-    // or comments are harmless; the engine remains the primary security control.
-    let statementStart = true
-    // True right after a statement-leading EXPLAIN (and its ANALYZE/VERBOSE or
-    // parenthesised options): the wrapped statement is still statement-leading.
-    let explainPrefix = false
-    // Depth of parentheses opened right after EXPLAIN. Strings, comments and
-    // nested parentheses inside them are lexed like DuckDB does, so a ')' that
-    // sits in a comment cannot end the options early.
-    let explainParenDepth = 0
-    let i = 0
-    while (i < sql.length) {
-      // DuckDB's lexer skips invisible format characters as whitespace; so must
-      // the gate (the non-ASCII branch below also covers them). @since v1.7.2
-      if (/[\s\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/.test(sql[i])) {
-        i++
-        continue
-      }
-      if (sql.startsWith('--', i)) {
-        const end = sql.slice(i + 2).search(/[\r\n]/)
-        i = end < 0 ? sql.length : i + 2 + end + 1
-        continue
-      }
-      if (sql.startsWith('/*', i)) {
-        let depth = 1
-        i += 2
-        while (i < sql.length && depth > 0) {
-          if (sql.startsWith('/*', i)) {
-            depth++
-            i += 2
-          } else if (sql.startsWith('*/', i)) {
-            depth--
-            i += 2
-          } else i++
-        }
-        continue
-      }
-      if (sql[i] === ';') {
-        statementStart = true
-        explainPrefix = false
-        explainParenDepth = 0
-        i++
-        continue
-      }
-      if (explainPrefix && sql[i] === '(') {
-        explainParenDepth++
-        i++
-        continue
-      }
-      if (explainParenDepth > 0 && sql[i] === ')') {
-        explainParenDepth--
-        i++
-        continue
-      }
-      if (sql[i] === "'" || sql[i] === '"') {
-        const quote = sql[i++]
-        // DuckDB E'...' literals additionally allow backslash escapes.
-        const escapeLiteral =
-          quote === "'" &&
-          /[eE]/.test(sql[i - 2] || '') &&
-          (i < 3 || !/[a-zA-Z0-9_]/.test(sql[i - 3]))
-        while (i < sql.length) {
-          if (escapeLiteral && sql[i] === '\\') {
-            i += 2
-            continue
-          }
-          if (sql[i] === quote) {
-            if (sql[i + 1] === quote) {
-              i += 2
-              continue
-            }
-            i++
-            break
-          }
-          i++
-        }
-        if (explainParenDepth === 0) {
-          statementStart = false
-          explainPrefix = false
-        }
-        continue
-      }
-      if (sql[i] === '$') {
-        const delimiter = sql.slice(i).match(/^\$(?:[a-zA-Z_][a-zA-Z0-9_]*)?\$/)?.[0]
-        if (delimiter) {
-          const end = sql.indexOf(delimiter, i + delimiter.length)
-          i = end < 0 ? sql.length : end + delimiter.length
-          if (explainParenDepth === 0) {
-            statementStart = false
-            explainPrefix = false
-          }
-          continue
-        }
-      }
-      const token = sql.slice(i).match(/^[a-zA-Z_][a-zA-Z0-9_]*/)?.[0]
-      if (token) {
-        const operation = token.toUpperCase()
-        // DuckDB also accepts FORCE INSTALL as an extension-loading statement.
-        if (explainParenDepth > 0) {
-          i += token.length
-          continue
-        }
-        if (statementStart && operation === 'FORCE') {
-          i += token.length
-          continue
-        }
-        if (statementStart && operation === 'EXPLAIN') {
-          explainPrefix = true
-          i += token.length
-          continue
-        }
-        if (explainPrefix && ['ANALYZE', 'ANALYSE', 'VERBOSE'].includes(operation)) {
-          i += token.length
-          continue
-        }
-        if (statementStart && ['INSTALL', 'LOAD', 'ATTACH'].includes(operation)) {
-          throw new Error(
-            `Operation ${operation} is blocked by security sandbox (level=${this._sandboxLevel})`
-          )
-        }
-        i += token.length
-      } else if (explainParenDepth > 0) {
-        i++
-        continue
-      } else if (statementStart && sql.charCodeAt(i) > 127) {
-        // Unknown non-ASCII character before the first token: ignore it rather
-        // than letting it hide a following keyword (fail closed).
-        i++
-        continue
-      } else i++
-      statementStart = false
-      explainPrefix = false
+    // Only the verb of each statement counts: the same words in data, quoted
+    // identifiers or comments are harmless. The engine remains the primary control.
+    const operation = findExternalAccess(sql)
+    if (operation) {
+      throw new Error(
+        `Operation ${operation} is blocked by security sandbox (level=${this._sandboxLevel})`
+      )
     }
   }
 

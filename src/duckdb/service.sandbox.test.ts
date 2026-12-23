@@ -177,6 +177,19 @@ describe('DuckDBService security sandbox', () => {
       }
     }
 
+    for (const level of ['no-local-fs', 'strict'] as const) {
+      it.each([
+        "CONNECT ':memory:'",
+        'CREATE EXTENSION REPOSITORY example.invalid',
+        'UPDATE EXTENSIONS',
+        'CREATE EXTERNAL RESOURCE a.b AS r',
+        'DESTROY EXTERNAL RESOURCE r',
+      ])(`${level}: blocks the DuckDB 2.x statement %s`, async (sql) => {
+        const svc = await mk({ sandbox: level })
+        await expect(svc.executeQuery(sql)).rejects.toThrow(/blocked by security sandbox/)
+      })
+    }
+
     it('does not block legitimate queries that mention the keywords', async () => {
       const svc = await mk({ sandbox: 'strict' })
       const rows = await svc.executeQuery<Record<string, unknown>>(
