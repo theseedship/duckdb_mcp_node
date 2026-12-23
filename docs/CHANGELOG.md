@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.7] - 2026-12-23
+
+Contains the security fixes of 1.7.6, whose upgrade notes apply.
+
+### Fixed
+
+- **DuckLake `rollback`** ran its transaction on the connection shared by all requests (1.7.6 only). If it failed, a write another request had made in the meantime was undone, although it had been reported as successful. The rollback now uses a connection of its own, through the new `DuckDBService.transaction()`.
+- A column named `delete`, `update`, `insert`, `merge` or `truncate` at the start of a parenthesised expression, as in `WHERE (delete IS NOT NULL)`, was taken for a write (1.7.6 only): the read was refused, or asked for a confirmation. In the few forms that remain ambiguous, quote the column name.
+
+### Upgrade notes
+
+- `rollback` refuses a temporary table.
+- A host application that passes its own service to the DuckLake tools must provide `transaction()` for `rollback` to work.
+
+### Validation
+
+Linux x64, DuckDB `v1.5.6`: 842 passed, 27 skipped.
+
 ## [1.7.6] - 2026-12-23
 
 ### Security
@@ -19,7 +37,7 @@ Found by the same internal audit as 1.7.5; no exploitation is known to us. All e
 
 ### Fixed
 
-- **DuckLake `rollback`** emptied the table and reported success when the version recorded no data file. It now restores the table and writes the log in one transaction, on a connection of its own (new `DuckDBService.transaction()`), so concurrent queries are not affected. It refuses, and changes nothing, when the version records no file or only part of the table's files.
+- **DuckLake `rollback`** emptied the table and reported success when the version recorded no data file. It now restores the table and writes the log in one transaction. It refuses, and changes nothing, when the version records no file or only part of the table's files.
 - DuckLake `clone` and `time_travel` generated invalid SQL. They now read the data files directly and keep column names and types. Default values of the DuckLake tools are applied.
 
 ### Upgrade notes
@@ -32,7 +50,7 @@ Found by the same internal audit as 1.7.5; no exploitation is known to us. All e
 
 ### Validation
 
-Linux x64, DuckDB `v1.5.6`: 842 passed, 27 skipped. The new end-to-end tests drive the real server with an MCP client; 18 of 27 fail on the 1.7.5 code. The statement splitting was compared with DuckDB's own parser on 860,000 generated texts per engine version (1.5.6 and 2.0.1), of which more than 60,000 were valid SQL each time, with no undetected difference.
+Linux x64, DuckDB `v1.5.6`: 830 passed, 27 skipped. The new end-to-end tests drive the real server with an MCP client; 18 of 27 fail on the 1.7.5 code. The statement splitting was compared with DuckDB's own parser on 860,000 generated texts per engine version (1.5.6 and 2.0.1), of which more than 60,000 were valid SQL each time, with no undetected difference.
 
 ## [1.7.5] - 2026-12-23
 
