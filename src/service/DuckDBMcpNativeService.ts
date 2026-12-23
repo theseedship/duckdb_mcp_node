@@ -4,7 +4,7 @@ import { ResourceMapper } from '../client/ResourceMapper.js'
 import { getDuckDBService } from '../duckdb/service.js'
 import type { ServerConfig, AttachOptions, ServiceStatus } from './types.js'
 import { logger } from '../utils/logger.js'
-import { parseServerUrl } from '../client/server-url.js'
+import { parseServerUrl, redactServerUrl } from '../client/server-url.js'
 
 /**
  * Unified service for managing DuckDB MCP servers and clients
@@ -82,7 +82,7 @@ export class DuckDBMcpNativeService {
       const cached = this.resourceCache.get(cacheKey)
       if (cached && cached.expires > Date.now()) {
         resources = cached.data as unknown[]
-        logger.error(`Using cached resources for ${url}`)
+        logger.error(`Using cached resources for ${redactServerUrl(url)}`)
       }
     }
 
@@ -101,7 +101,7 @@ export class DuckDBMcpNativeService {
     this.clients.set(alias, client)
     this.mappers.set(alias, mapper)
 
-    logger.error(`Attached to MCP server at ${url} as '${alias}'`)
+    logger.error(`Attached to MCP server at ${redactServerUrl(url)} as '${alias}'`)
     logger.error(`Found ${resources.length} resources`)
 
     return resources

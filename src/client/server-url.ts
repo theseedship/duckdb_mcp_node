@@ -92,3 +92,40 @@ export function getStdioParameters({ url }: ServerTarget): {
     env,
   }
 }
+
+/**
+ * URL to contact and HTTP headers to send: `header_<Name>=value` query parameters
+ * become headers and are removed from the URL.
+ */
+export function getRequestTarget({ url }: ServerTarget): {
+  url: string
+  headers: Record<string, string>
+} {
+  const target = new URL(url.href)
+  const headers: Record<string, string> = {}
+  for (const [key, value] of url.searchParams) {
+    if (key.startsWith('header_')) {
+      headers[key.slice('header_'.length)] = value
+      target.searchParams.delete(key)
+    }
+  }
+  return { url: target.href, headers }
+}
+
+/**
+ * Server URL for logs, errors and tool results: parameter values are hidden, since
+ * headers, tokens and connection strings are passed there.
+ */
+export function redactServerUrl(rawUrl: string): string {
+  let url: URL
+  try {
+    url = parseServerUrl(rawUrl).url
+  } catch {
+    return '(invalid server URL)'
+  }
+  const params = [...new Set(url.searchParams.keys())].map(
+    (key) => `${encodeURIComponent(key)}=***`
+  )
+  const base = rawUrl.split(/[?#]/)[0]
+  return params.length > 0 ? `${base}?${params.join('&')}` : base
+}

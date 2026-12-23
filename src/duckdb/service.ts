@@ -791,8 +791,8 @@ export class DuckDBService {
   /**
    * Execute a SQL query and return results
    */
-  async executeQuery<T = any>(sql: string, _params?: any[]): Promise<T[]> {
-    return this.runQuery<T>(this.ensureReady(), sql)
+  async executeQuery<T = any>(sql: string, params?: any[]): Promise<T[]> {
+    return this.runQuery<T>(this.ensureReady(), sql, params)
   }
 
   /**
@@ -822,7 +822,11 @@ export class DuckDBService {
     }
   }
 
-  private async runQuery<T>(connection: DuckDBConnection, sql: string): Promise<T[]> {
+  private async runQuery<T>(
+    connection: DuckDBConnection,
+    sql: string,
+    params?: any[]
+  ): Promise<T[]> {
     // Defense-in-depth: enforced in all query paths, including library mode.
     this.enforceSandboxPolicy(sql)
 
@@ -830,7 +834,7 @@ export class DuckDBService {
     const startTime = performance.now()
 
     try {
-      const result = await connection.run(sql)
+      const result = await (params?.length ? connection.run(sql, params) : connection.run(sql))
       const rows = await result.getRowObjectsJson()
 
       // Record metrics

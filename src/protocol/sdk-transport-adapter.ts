@@ -11,9 +11,7 @@ import { Transport } from './transport.js'
  */
 export class SDKTransportAdapter implements SDKTransport {
   private transport: Transport
-  private receiveTask?: Promise<void>
-  private shouldStop = false
-  private messageBuffer: JSONRPCMessage[] = []
+  private closed = false
 
   // SDK Transport callbacks
   onclose?: () => void
@@ -24,6 +22,7 @@ export class SDKTransportAdapter implements SDKTransport {
 
   constructor(transport: Transport) {
     this.transport = transport
+    this.transport.on('error', (error) => this.onerror?.(error))
   }
 
   /**
@@ -34,18 +33,9 @@ export class SDKTransportAdapter implements SDKTransport {
     // Connect our transport
     await this.transport.connect()
 
-    // Start the receive loop in the background
-    this.shouldStop = false
-    this.receiveTask = this.receiveLoop().catch((error) => {
-      // Handle receive loop errors
-      if (this.onerror) {
-        this.onerror(error as Error)
-      }
-      // Trigger close callback
-      if (this.onclose) {
-        this.onclose()
-      }
-    })
+    // Deliver messages in the background until the transport ends
+    this.closed = false
+    void this.receiveLoop()
   }
 
   /**
@@ -74,83 +64,39 @@ export class SDKTransportAdapter implements SDKTransport {
    * Maps to our disconnect() method
    */
   async close(): Promise<void> {
-    // Stop the receive loop
-    this.shouldStop = true
-
-    // Disconnect our transport
-    await this.transport.disconnect()
-
-    // Wait for receive loop to complete
-    if (this.receiveTask) {
-      try {
-        await this.receiveTask
-      } catch {
-        // Ignore errors during shutdown
-      }
-    }
-
-    // Trigger close callback
-    if (this.onclose) {
-      this.onclose()
+    try {
+      await this.transport.disconnect()
+    } finally {
+      this.handleClosed()
     }
   }
 
+  /** Tell the SDK, once, that no more messages will arrive. */
+  private handleClosed(): void {
+    if (this.closed) return
+    this.closed = true
+    this.onclose?.()
+  }
+
   /**
-   * Background loop that receives messages from the transport
-   * and delivers them via the onmessage callback
+   * Deliver messages through the onmessage callback. `receive()` completes when the
+   * connection is lost for good or closed.
    */
   private async receiveLoop(): Promise<void> {
-    while (!this.shouldStop) {
-      try {
-        // Check if transport has a receive() method
-        if ('receive' in this.transport && typeof this.transport.receive === 'function') {
-          // Try to receive messages with a timeout
-          const messages = await Promise.race([
-            this.transport.receive(),
-            this.createTimeout(100), // 100ms polling interval
-          ])
-
-          if (messages && typeof messages === 'object' && Symbol.asyncIterator in messages) {
-            // Process async iterator of messages
-            const iterator = messages as AsyncIterableIterator<any>
-            for await (const message of iterator) {
-              if (this.shouldStop) break
-
-              // Deliver message via callback
-              if (this.onmessage) {
-                this.onmessage(message as JSONRPCMessage)
-              }
-            }
-          } else if (messages && typeof messages === 'object') {
-            // Single message - cast through unknown for safety
-            if (this.onmessage) {
-              this.onmessage(messages as unknown as JSONRPCMessage)
-            }
-          }
-        } else {
-          // For transports without receive(), just wait
-          await this.createTimeout(100)
-        }
-      } catch (error) {
-        // Handle timeout or other errors
-        if (!this.shouldStop && error instanceof Error && !error.message.includes('timeout')) {
-          if (this.onerror) {
-            this.onerror(error)
-          }
-          // Break on non-timeout errors
-          break
+    try {
+      const messages = { [Symbol.asyncIterator]: () => this.transport.receive() }
+      for await (const message of messages) {
+        if (this.closed) return
+        try {
+          this.onmessage?.(message as JSONRPCMessage)
+        } catch (error) {
+          this.onerror?.(error as Error)
         }
       }
+    } catch (error) {
+      this.onerror?.(error as Error)
     }
-  }
-
-  /**
-   * Create a timeout promise for polling
-   */
-  private createTimeout(ms: number): Promise<never> {
-    return new Promise((_, reject) => {
-      setTimeout(() => reject(new Error('timeout')), ms)
-    })
+    this.handleClosed()
   }
 
   /**

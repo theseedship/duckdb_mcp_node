@@ -11,7 +11,10 @@ import {
   GetPromptRequestSchema,
   ErrorCode,
   McpError,
+  type CallToolRequest,
+  type CallToolResult,
 } from '@modelcontextprotocol/sdk/types.js'
+import { createRequire } from 'module'
 import { DuckDBService } from '../duckdb/service.js'
 import { MCPClient } from '../client/MCPClient.js'
 import { VirtualTableManager } from '../client/VirtualTable.js'
@@ -34,11 +37,10 @@ import { SpaceContext, SpaceContextFactory } from '../context/SpaceContext.js'
 import { logger } from '../utils/logger.js'
 import { isProductionSecurityMode } from '../utils/security-mode.js'
 import { existsInCurrentSchema } from '../utils/existing-table.js'
-import { findDestructiveStatements } from '../utils/sql-statements.js'
+import { findDestructiveStatements, withRowLimit } from '../utils/sql-statements.js'
 import { getMetricsCollector } from '../monitoring/MetricsCollector.js'
-import { FederationManager } from '../federation/index.js'
 import { isServerAllowed, loadAuthConfig } from './server-auth.config.js'
-import { parseServerUrl, type ServerTransport } from '../client/server-url.js'
+import { parseServerUrl, redactServerUrl, type ServerTransport } from '../client/server-url.js'
 import dotenv from 'dotenv'
 
 // Load environment variables
@@ -47,6 +49,8 @@ dotenv.config({ quiet: true } as any)
 
 /** Characters of a destructive operation shown in the confirmation prompt. */
 const MAX_PREVIEW_LENGTH = 1000
+
+const PACKAGE_VERSION: string = createRequire(import.meta.url)('../../package.json').version
 
 /**
  * DuckDB MCP Server
@@ -57,7 +61,6 @@ class DuckDBMCPServer {
   private duckdb: DuckDBService
   private mcpClient: MCPClient
   private virtualTables: VirtualTableManager
-  private federation: FederationManager
   private spaceFactory?: SpaceContextFactory
   private currentSpace?: SpaceContext
   private embeddedMode: boolean = false
@@ -76,7 +79,7 @@ class DuckDBMCPServer {
     this.server = new Server(
       {
         name: process.env.MCP_SERVER_NAME || 'duckdb-mcp-native',
-        version: process.env.MCP_SERVER_VERSION || '0.1.0',
+        version: process.env.MCP_SERVER_VERSION || PACKAGE_VERSION,
       },
       {
         capabilities: {
@@ -105,25 +108,12 @@ class DuckDBMCPServer {
               useSSL: process.env.MINIO_USE_SSL === 'true',
             }
           : undefined,
-        // Enable Virtual Filesystem for mcp:// URI support
-        virtualFilesystem: {
-          enabled: true,
-          config: {
-            cacheConfig: {
-              cacheDir: process.env.MCP_CACHE_DIR || '/tmp/mcp-cache',
-              defaultTTL: parseInt(process.env.MCP_CACHE_TTL || '300000'), // 5 minutes default
-              maxSize: parseInt(process.env.MCP_CACHE_SIZE || '104857600'), // 100MB default
-            },
-            autoConnect: false, // Disable auto-connection to prevent error spam for non-existent servers
-            autoDiscovery: false, // Will be enabled when MCP servers are attached
-          },
-        },
       })
 
     // Initialize MCP client for virtual tables
     this.mcpClient = new MCPClient({
       name: process.env.MCP_SERVER_NAME || 'duckdb-mcp-native',
-      version: process.env.MCP_SERVER_VERSION || '0.1.0',
+      version: process.env.MCP_SERVER_VERSION || PACKAGE_VERSION,
       cacheEnabled: process.env.MCP_CACHE_ENABLED !== 'false',
       cacheTTL: parseInt(process.env.MCP_CACHE_TTL || '300'),
     })
@@ -131,13 +121,6 @@ class DuckDBMCPServer {
 
     // Initialize virtual table manager
     this.virtualTables = new VirtualTableManager(this.duckdb, this.mcpClient)
-
-    // Initialize federation manager for distributed queries
-    this.federation = new FederationManager({
-      duckdb: this.duckdb,
-      enableCache: true,
-      cacheTTL: 300000, // 5 minutes
-    })
 
     // Initialize DuckLake handlers
     this.ducklakeHandlers = createDuckLakeToolHandlers(this.duckdb, this.spaceFactory)
@@ -399,26 +382,6 @@ class DuckDBMCPServer {
             },
           },
           {
-            name: 'federate_query',
-            description: 'Execute federated queries across multiple MCP servers using mcp:// URIs',
-            inputSchema: {
-              type: 'object',
-              properties: {
-                sql: {
-                  type: 'string',
-                  description:
-                    'SQL query with mcp:// URIs, e.g. SELECT * FROM "mcp://github/data.json" JOIN local.users',
-                },
-                explain: {
-                  type: 'boolean',
-                  description: 'Return query plan instead of executing (default: false)',
-                  default: false,
-                },
-              },
-              required: ['sql'],
-            },
-          },
-          {
             name: 'ducklake.attach',
             description:
               'Attach or create a DuckLake catalog for ACID transactions and time travel',
@@ -547,13 +510,9 @@ class DuckDBMCPServer {
     })
 
     // Handle tool calls
-    this.server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    const callTool = async (request: CallToolRequest): Promise<CallToolResult> => {
       try {
-        const { name, arguments: args } = request.params
-
-        if (!args) {
-          throw new Error(`Missing arguments for tool: ${name}`)
-        }
+        const { name, arguments: args = {} } = request.params
 
         await this.confirmDestructiveCall(name, args)
 
@@ -562,17 +521,10 @@ class DuckDBMCPServer {
             const sql = args.sql as string
             const limit = parseRowLimit(args.limit)
 
-            // Remove trailing semicolon if present
-            const cleanSql = sql.trim().replace(/;\s*$/, '')
-
-            // Only add LIMIT to SELECT queries for safety
-            const isSelectQuery = cleanSql.toUpperCase().startsWith('SELECT')
-            const hasLimit = cleanSql.match(/LIMIT\s+\d+/i)
-            const safeSql = isSelectQuery && !hasLimit ? `${cleanSql} LIMIT ${limit}` : cleanSql
+            const safeSql = withRowLimit(sql, limit)
 
             const startTime = Date.now()
-            // Use VFS-aware query execution to support mcp:// URIs
-            const results = await this.duckdb.executeQueryWithVFS(safeSql)
+            const results = await this.duckdb.executeQuery(safeSql)
             const executionTime = Date.now() - startTime
 
             return {
@@ -763,14 +715,9 @@ class DuckDBMCPServer {
             await this.mcpClient.attachServer(url, alias, transport)
             const server = this.mcpClient.getAttachedServer(alias)
 
-            // Also register with federation for distributed queries
-            await this.federation.registerServer(alias, url, {
-              transport,
-              resources: server?.resources?.length || 0,
-              tools: server?.tools?.length || 0,
-            })
-
-            logger.info(`✅ Attached MCP server '${alias}' at ${url} (authenticated)`)
+            logger.info(
+              `✅ Attached MCP server '${alias}' at ${redactServerUrl(url)} (authenticated)`
+            )
 
             return {
               content: [
@@ -779,10 +726,9 @@ class DuckDBMCPServer {
                   text: JSON.stringify(
                     {
                       success: true,
-                      message: `Attached MCP server '${alias}' (authenticated and registered for federation)`,
+                      message: `Attached MCP server '${alias}' (authenticated)`,
                       resources: server?.resources?.length || 0,
                       tools: server?.tools?.length || 0,
-                      federationEnabled: true,
                       authenticated: true,
                     },
                     null,
@@ -796,7 +742,6 @@ class DuckDBMCPServer {
           case 'detach_mcp': {
             const alias = args.alias as string
             await this.mcpClient.detachServer(alias)
-            await this.federation.unregisterServer(alias)
 
             return {
               content: [
@@ -827,7 +772,7 @@ class DuckDBMCPServer {
                       success: true,
                       servers: servers.map((s) => ({
                         alias: s.alias,
-                        url: s.url,
+                        url: redactServerUrl(s.url),
                         transport: s.transport,
                         resources: s.resources?.length || 0,
                         tools: s.tools?.length || 0,
@@ -976,10 +921,7 @@ class DuckDBMCPServer {
             const sql = args.sql as string
             const limit = parseRowLimit(args.limit)
 
-            // Only add LIMIT to SELECT queries for safety
-            const isSelectQuery = sql.trim().toUpperCase().startsWith('SELECT')
-            const hasLimit = sql.match(/LIMIT\s+\d+/i)
-            const safeSql = isSelectQuery && !hasLimit ? `${sql} LIMIT ${limit}` : sql
+            const safeSql = withRowLimit(sql, limit)
 
             const startTime = Date.now()
             const results = await this.virtualTables.executeHybridQuery(safeSql)
@@ -1001,89 +943,6 @@ class DuckDBMCPServer {
                   ),
                 },
               ],
-            }
-          }
-
-          case 'federate_query': {
-            const sql = args.sql as string
-            const explain = (args.explain as boolean) || false
-
-            try {
-              // Track metrics
-              const startTime = Date.now()
-
-              // If explain mode, return query plan
-              if (explain) {
-                const plan = this.federation.analyzeQuery(sql)
-                const explanation = this.federation.explainQuery(sql)
-
-                return {
-                  content: [
-                    {
-                      type: 'text',
-                      text: JSON.stringify(
-                        {
-                          success: true,
-                          queryPlan: plan,
-                          explanation: explanation,
-                        },
-                        null,
-                        2
-                      ),
-                    },
-                  ],
-                }
-              }
-
-              // Execute federated query
-              const resultRaw = await this.federation.federateQuery(sql)
-              const result = resultRaw as { data?: unknown[]; metadata?: unknown }
-              const executionTime = Date.now() - startTime
-
-              // Record metrics
-              const metricsCollector = getMetricsCollector()
-              metricsCollector.recordQuery(
-                sql,
-                executionTime,
-                result.data?.length || 0,
-                'federation'
-              )
-
-              return {
-                content: [
-                  {
-                    type: 'text',
-                    text: JSON.stringify(
-                      {
-                        success: true,
-                        rowCount: result.data?.length || 0,
-                        executionTimeMs: executionTime,
-                        data: result.data,
-                        metadata: result.metadata,
-                      },
-                      null,
-                      2
-                    ),
-                  },
-                ],
-              }
-            } catch (error) {
-              logger.error('Federation query failed:', error)
-              return {
-                content: [
-                  {
-                    type: 'text',
-                    text: JSON.stringify(
-                      {
-                        success: false,
-                        error: error instanceof Error ? error.message : 'Unknown error',
-                      },
-                      null,
-                      2
-                    ),
-                  },
-                ],
-              }
             }
           }
 
@@ -1336,6 +1195,15 @@ class DuckDBMCPServer {
           ],
         }
       }
+    }
+
+    this.server.setRequestHandler(CallToolRequestSchema, async (request) => {
+      const result = await callTool(request)
+      // Tools report a failure as `{ "success": false, … }`: also flag it for the client.
+      const [content] = result.content
+      return content?.type === 'text' && /^\{\s*"success": false\b/.test(content.text)
+        ? { ...result, isError: true }
+        : result
     })
 
     // List available resources (tables, DuckLake catalogs, spaces)
@@ -1357,7 +1225,7 @@ class DuckDBMCPServer {
         // List DuckLake catalogs if any exist
         try {
           const catalogsResult = await this.duckdb.executeQuery(`
-            SELECT DISTINCT catalog_name, location
+            SELECT schema_name AS catalog_name
             FROM information_schema.schemata
             WHERE schema_name LIKE 'ducklake_%'
           `)

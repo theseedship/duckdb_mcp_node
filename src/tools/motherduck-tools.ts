@@ -236,7 +236,7 @@ export class MotherDuckToolHandlers {
  * Get MotherDuck tool definitions for MCP
  */
 export function getMotherDuckToolDefinitions() {
-  return [
+  const definitions = [
     {
       name: 'motherduck.attach',
       description: 'Connect to MotherDuck cloud instance',
@@ -278,6 +278,10 @@ export function getMotherDuckToolDefinitions() {
       inputSchema: MotherDuckImportInputSchema,
     },
   ]
+  return definitions.map(({ inputSchema, ...definition }) => ({
+    ...definition,
+    inputSchema: z.toJSONSchema(inputSchema, { io: 'input' }),
+  }))
 }
 
 /**

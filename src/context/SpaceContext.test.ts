@@ -210,9 +210,7 @@ describe('SpaceContext', () => {
       const space = new SpaceContext('tenant-123')
       const sql = 'SELECT * FROM space_tenant_456.users'
 
-      // Query transformation should not modify explicit schema references
-      const transformed = space.applyToQuery(sql)
-      expect(transformed).toBe(sql)
+      expect(() => space.applyToQuery(sql)).toThrow('not allowed')
     })
 
     it('should store and retrieve metadata securely', () => {

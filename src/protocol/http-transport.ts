@@ -2,15 +2,14 @@ import axios, { AxiosInstance } from 'axios'
 import { Transport } from './transport.js'
 import { MCPMessage } from './types.js'
 import { MessageFormatter } from './messages.js'
+import { MAX_MESSAGE_BYTES } from './reconnecting-transport.js'
 import { logger } from '../utils/logger.js'
 
 /**
- * HTTP transport implementation for MCP communication (client-side only).
- * Connects OUT to remote HTTP MCP servers (e.g. Python mcp-server-motherduck).
+ * Client for servers that expose `/mcp/initialize`, `/mcp/message` and `/mcp/poll`.
  *
- * Note: This is distinct from the SDK's StreamableHTTPServerTransport which is
- * server-side (accepts incoming connections). An HTTP server mode for
- * DuckDBMCPServer is future work — not needed for S3 scope.
+ * @deprecated This is not the MCP HTTP protocol, and this package no longer uses it:
+ * `attach_mcp` and `MCPClient` use the MCP SDK's `StreamableHTTPClientTransport`.
  */
 export class HTTPTransport extends Transport {
   private url: string
@@ -36,6 +35,9 @@ export class HTTPTransport extends Transport {
         ...headers,
       },
       timeout: 30000, // 30 second timeout
+      // A redirect could lead to a server that the allowlist refuses, with our headers.
+      maxRedirects: 0,
+      maxContentLength: MAX_MESSAGE_BYTES,
     })
   }
 
@@ -79,11 +81,11 @@ export class HTTPTransport extends Transport {
         this.startPolling()
       }
 
-      logger.info(`✅ Connected to HTTP MCP server at ${this.url}`)
+      logger.info(`✅ Connected to HTTP MCP server at ${this.url.split('?')[0]}`)
     } catch (error) {
       this.connected = false
       // Emit error event for EventEmitter interface
-      this.emit('error', error)
+      this.reportError(error)
       throw new Error(`Failed to connect to HTTP server: ${error}`)
     }
   }
@@ -135,10 +137,10 @@ export class HTTPTransport extends Transport {
     } catch (error) {
       if (axios.isAxiosError(error)) {
         // Emit error event for EventEmitter interface
-        this.emit('error', error)
+        this.reportError(error)
         throw new Error(`HTTP send failed: ${error.message}`)
       }
-      this.emit('error', error)
+      this.reportError(error)
       throw error
     }
   }

@@ -76,11 +76,6 @@ vi.mock('@modelcontextprotocol/sdk/client/stdio.js', () => ({
 }))
 
 // Mock fs for file operations
-vi.mock('fs/promises', () => ({
-  writeFile: vi.fn().mockResolvedValue(undefined),
-  unlink: vi.fn().mockResolvedValue(undefined),
-}))
-
 // Mock protocol transports (use classes, not vi.fn arrows, for ESM constructor compat)
 vi.mock('../protocol/index.js', () => ({
   HTTPTransport: class {
@@ -412,7 +407,7 @@ describe('MCPClient', () => {
     it('should throw for unsupported transport', async () => {
       await expect(
         client.attachServer('unknown://test', 'alias', 'unknown' as any)
-      ).rejects.toThrow('Unsupported transport')
+      ).rejects.toThrow('Unsupported server URL scheme')
     })
   })
 })

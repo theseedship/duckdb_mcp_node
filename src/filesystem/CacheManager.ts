@@ -61,8 +61,7 @@ export class CacheManager {
    * Initialize the cache manager
    */
   async initialize(): Promise<void> {
-    // Create cache directory if it doesn't exist
-    await fs.mkdir(this.cacheDir, { recursive: true })
+    this.cacheDir = await this.preparePrivateDirectory()
 
     // Load existing cache metadata if available
     await this.loadCacheMetadata()
@@ -71,6 +70,35 @@ export class CacheManager {
     this.startCleanupTimer()
 
     // logger.debug(`Cache initialized at ${this.cacheDir}`) // Disabled to avoid STDIO interference
+  }
+
+  /**
+   * Create the cache directory, or keep the existing one if only this account can
+   * write to it. Otherwise another local account could choose what is read from the
+   * cache, so a new directory is used instead.
+   */
+  private async preparePrivateDirectory(): Promise<string> {
+    await fs.mkdir(this.cacheDir, { recursive: true, mode: 0o700 })
+
+    // Windows has neither user ids nor these permission bits.
+    if (!process.getuid) return this.cacheDir
+
+    const stats = await fs.lstat(this.cacheDir)
+    if (stats.isDirectory() && stats.uid === process.getuid() && (stats.mode & 0o022) === 0) {
+      return this.cacheDir
+    }
+
+    const fallback = await fs.mkdtemp(path.join(os.tmpdir(), 'duckdb-mcp-cache-'))
+    logger.warn(
+      `Cache directory ${this.cacheDir} can be changed by another account, using ${fallback}`
+    )
+    return fallback
+  }
+
+  /** Path of the cached copy of a resource, always inside the cache directory. */
+  private getLocalPath(uri: string, format: CachedResource['format']): string {
+    const hash = createHash('sha256').update(uri).digest('hex')
+    return path.join(this.cacheDir, `${hash}.${this.getExtensionForFormat(format)}`)
   }
 
   /**
@@ -134,27 +162,7 @@ export class CacheManager {
     format: CachedResource['format'],
     ttl?: number
   ): Promise<string> {
-    // Generate cache filename
-    const hash = createHash('sha256').update(uri).digest('hex')
-    const extension = this.getExtensionForFormat(format)
-
-    // Validate extension to prevent path traversal or malicious extensions
-    if (!this.isValidExtension(extension)) {
-      throw new Error(`Invalid file extension: ${extension}`)
-    }
-
-    // Sanitize filename to prevent path traversal
-    const safeHash = hash.replace(/[^a-zA-Z0-9]/g, '')
-    const safeExtension = extension.replace(/[^a-zA-Z0-9]/g, '')
-    const filename = `${safeHash}.${safeExtension}`
-    const localPath = path.join(this.cacheDir, filename)
-
-    // Verify the path is within the cache directory
-    const resolvedPath = path.resolve(localPath)
-    const resolvedCacheDir = path.resolve(this.cacheDir)
-    if (!resolvedPath.startsWith(resolvedCacheDir)) {
-      throw new Error('Path traversal attempt detected')
-    }
+    const localPath = this.getLocalPath(uri, format)
 
     // Convert data to Buffer if needed
     let buffer: Buffer
@@ -175,7 +183,7 @@ export class CacheManager {
     await this.ensureSpace(size)
 
     // Write to disk
-    await fs.writeFile(localPath, buffer)
+    await fs.writeFile(localPath, buffer, { mode: 0o600 })
 
     // Create cache entry
     const cachedResource: CachedResource = {
@@ -221,14 +229,11 @@ export class CacheManager {
     // Check space
     await this.ensureSpace(size)
 
-    // Generate cache filename
-    const hash = createHash('sha256').update(uri).digest('hex')
-    const extension = this.getExtensionForFormat(format)
-    const filename = `${hash}.${extension}`
-    const localPath = path.join(this.cacheDir, filename)
+    const localPath = this.getLocalPath(uri, format)
 
     // Copy file to cache
     await fs.copyFile(filePath, localPath)
+    await fs.chmod(localPath, 0o600)
 
     // Create cache entry
     const cachedResource: CachedResource = {
@@ -409,7 +414,6 @@ export class CacheManager {
       version: 1,
       items: Array.from(this.cache.entries()).map(([uri, cached]) => ({
         uri,
-        localPath: cached.localPath,
         format: cached.format,
         size: cached.size,
         cachedAt: cached.cachedAt.toISOString(),
@@ -420,7 +424,7 @@ export class CacheManager {
     }
 
     try {
-      await fs.writeFile(metadataPath, JSON.stringify(metadata, null, 2))
+      await fs.writeFile(metadataPath, JSON.stringify(metadata, null, 2), { mode: 0o600 })
     } catch (error) {
       logger.warn('Failed to save cache metadata:', error)
     }
@@ -442,16 +446,17 @@ export class CacheManager {
       }
 
       for (const item of metadata.items) {
-        // Check if file still exists
+        // The path is never taken from this file: cached files are read and deleted.
+        const localPath = this.getLocalPath(item.uri, item.format)
         try {
-          await fs.access(item.localPath)
+          await fs.access(localPath)
         } catch {
           continue
         }
 
         const cached: CachedResource = {
           uri: item.uri,
-          localPath: item.localPath,
+          localPath,
           format: item.format,
           size: item.size,
           cachedAt: new Date(item.cachedAt),
@@ -488,14 +493,6 @@ export class CacheManager {
       default:
         return 'data'
     }
-  }
-
-  /**
-   * Validate file extension for security
-   */
-  private isValidExtension(extension: string): boolean {
-    const allowedExtensions = ['csv', 'json', 'parquet', 'arrow', 'xlsx', 'data', 'txt', 'tsv']
-    return allowedExtensions.includes(extension.toLowerCase())
   }
 
   /**
