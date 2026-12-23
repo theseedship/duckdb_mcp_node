@@ -11,14 +11,11 @@ import {
 } from './data-helper-tools.js'
 import * as fs from 'fs'
 import * as path from 'path'
-import { fileURLToPath } from 'url'
-
-const __filename = fileURLToPath(import.meta.url)
-const __dirname = path.dirname(__filename)
+import { tmpdir } from 'os'
 
 describe('Data Helper Tools', () => {
   let duckdb: DuckDBService
-  const testDataDir = path.join(__dirname, '../../test-data/data-helpers')
+  const testDataDir = fs.mkdtempSync(path.join(tmpdir(), 'duckdb-mcp-data-helpers-'))
 
   beforeAll(async () => {
     // Initialize DuckDB
@@ -27,19 +24,12 @@ describe('Data Helper Tools', () => {
       threads: 2,
     })
     await duckdb.initialize()
-
-    // Create test data directory
-    if (!fs.existsSync(testDataDir)) {
-      fs.mkdirSync(testDataDir, { recursive: true })
-    }
   })
 
   afterAll(async () => {
     await duckdb.close()
     // Cleanup test files
-    if (fs.existsSync(testDataDir)) {
-      fs.rmSync(testDataDir, { recursive: true, force: true })
-    }
+    fs.rmSync(testDataDir, { recursive: true, force: true })
   })
 
   describe('json_to_parquet', () => {
