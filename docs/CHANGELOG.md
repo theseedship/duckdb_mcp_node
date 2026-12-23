@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-next.3] - 2026-12-23
+
+Pre-release under the npm `next` tag. Same security fixes as 1.7.5: server attachment policy, `createTableFromJSON`, environment of attached stdio servers, `detach_mcp`, `axios` floor. See the 1.7.5 entry on `main` for details and upgrade notes.
+
+Validation (Linux x64, DuckDB `v2.0.1`): 696 passed, 27 skipped; sandbox network canary 3/3; `stage-npm` 9/9; build; end-to-end attach/detach check with the built server; `npm audit` 0 vulnerabilities.
+
 ## [2.0.0-next.2] - 2026-12-05
 
 Pre-release under the npm `next` tag. Dependency security update mirrored from 1.7.4 (12 Dependabot alerts, 9 `npm audit` findings): `ws` `^8.23.1`, `zod` `^4.6.7`, `hono` 4.13.23, `@hono/node-server` 2.1.11, `body-parser` 2.4.0, `fast-uri` 3.1.9, `cross-spawn` 7.1.2, `follow-redirects` 1.16.3; dev `happy-dom` ^21.0.4, `minimatch`, `@typescript-eslint` 8.74.0.

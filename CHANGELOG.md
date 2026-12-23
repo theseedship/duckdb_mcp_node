@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.0.0-next.3] (2026-12-23) — pre-release (`npm i @seed-ship/duckdb-mcp-native@next`)
+
+Same security update as 1.7.5, on the DuckDB 2.0.1 line. Users of 2.0.0-next.1 and next.2 should upgrade.
+
+- **`attach_mcp` allowlist bypass (critical)** and missing allowlist in `mcpAttach` and VFS `autoConnect`; attached stdio servers no longer receive the whole host environment (`MCP_STDIO_ENV_ALLOWLIST`).
+- **SQL injection in `createTableFromJSON` (high)**; rows are now appended in bulk.
+- `detach_mcp` stops every process started by `attach_mcp`.
+- `axios` floor `^1.23.0`; lockfile refresh, 0 `npm audit` vulnerabilities.
+
+Details and upgrade notes: the 1.7.5 entry in the [`main` changelog](https://github.com/theseedship/duckdb_mcp_node/blob/main/docs/CHANGELOG.md). Known issues of 2.0.0-next.1 are unchanged.
+
 ## [2.0.0-next.2] (2026-12-05) — pre-release (`npm i @seed-ship/duckdb-mcp-native@next`)
 
 Same dependency security update as 1.7.4, on the DuckDB 2.0.1 line: `ws` `^8.23.1` and `zod` `^4.6.7` floors; lockfile refresh for `hono`, `@hono/node-server`, `body-parser`, `fast-uri`, `cross-spawn`, `follow-redirects`; dev `happy-dom` ^21.0.4. No source change; known issues of 2.0.0-next.1 unchanged.

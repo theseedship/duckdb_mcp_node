@@ -40,7 +40,7 @@ const pool = new MCPConnectionPool({
 
 // Get or create a connection (auto-negotiates transport)
 const client = await pool.getClient('ws://localhost:8080', 'auto')
-// Transport priority: stdio → websocket → tcp → http
+// The URL scheme decides the transport (stdio, http(s), ws(s), tcp)
 
 // Connection reuse - subsequent calls return same client
 const sameClient = await pool.getClient('ws://localhost:8080', 'auto')
@@ -189,18 +189,11 @@ await resetManager.forceReset('github', {
 
 ### Transport Auto-Negotiation
 
-The connection pool automatically tries transports in order of efficiency:
+With `'auto'`, the URL scheme decides the transport: `stdio://`, `http(s)://`, `ws(s)://` or `tcp://`. Other schemes are refused, and a failed connection is retried on the same transport.
 
 ```typescript
-const pool = new MCPConnectionPool({
-  transportPriority: ['stdio', 'websocket', 'tcp', 'http'],
-  negotiationTimeout: 5000,
-})
-
-// Auto-negotiation example
-const client = await pool.getClient('mcp://some-server', 'auto')
-// Tries: stdio → fails → websocket → success!
-console.log(client.transport) // 'websocket'
+const pool = new MCPConnectionPool({ retryAttempts: 3 })
+const client = await pool.getClient('ws://localhost:8080', 'auto') // WebSocket
 ```
 
 ## 📊 Federation Query Examples
