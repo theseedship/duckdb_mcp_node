@@ -1,13 +1,14 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
-import type { URL } from 'url'
 import { HTTPTransport, WebSocketTransport, TCPTransport } from '../protocol/index.js'
 import { SDKTransportAdapter } from '../protocol/sdk-transport-adapter.js'
 import { logger } from '../utils/logger.js'
 import { getMetricsCollector } from '../monitoring/MetricsCollector.js'
 import {
+  getRequestTarget,
   getStdioParameters,
   parseServerUrl,
+  redactServerUrl,
   resolveServerTarget,
   type ServerTransport,
 } from '../client/server-url.js'
@@ -122,10 +123,6 @@ export class MCPConnectionPool {
     url: string,
     preferredTransport: 'stdio' | 'http' | 'websocket' | 'tcp' | 'auto'
   ): Promise<PooledConnection> {
-    const client = new Client({ name: 'duckdb-mcp-pool', version: '1.0.0' }, { capabilities: {} })
-
-    let clientTransport: any
-
     // The URL scheme decides the transport. An unknown scheme is refused, and a
     // failed network connection never falls back to starting a local command.
     const actualTransport: ServerTransport = resolveServerTarget(
@@ -136,9 +133,10 @@ export class MCPConnectionPool {
     // Try to connect with retries
     let lastError: Error | undefined
     for (let attempt = 0; attempt < this.config.retryAttempts; attempt++) {
+      // A client that failed to connect cannot be used again.
+      const client = new Client({ name: 'duckdb-mcp-pool', version: '1.0.0' }, { capabilities: {} })
       try {
-        clientTransport = await this.createTransport(url, actualTransport)
-        await client.connect(clientTransport)
+        await client.connect(await this.createTransport(url, actualTransport))
 
         // Connection successful
         return {
@@ -152,7 +150,10 @@ export class MCPConnectionPool {
         }
       } catch (error) {
         lastError = error as Error
-        logger.warn(`Connection attempt ${attempt + 1} failed for ${url}: ${error}`)
+        await client.close().catch(() => {})
+        logger.warn(
+          `Connection attempt ${attempt + 1} failed for ${redactServerUrl(url)}: ${error}`
+        )
 
         // Wait before retry
         if (attempt < this.config.retryAttempts - 1) {
@@ -162,7 +163,7 @@ export class MCPConnectionPool {
     }
 
     throw new Error(
-      `Failed to connect to ${url} after ${this.config.retryAttempts} attempts: ${lastError}`
+      `Failed to connect to ${redactServerUrl(url)} after ${this.config.retryAttempts} attempts: ${lastError}`
     )
   }
 
@@ -182,15 +183,13 @@ export class MCPConnectionPool {
       }
 
       case 'http': {
-        const headers = this.extractHeaders(urlParts)
-        const httpTransport = new HTTPTransport(url, headers)
-        return new SDKTransportAdapter(httpTransport)
+        const { url: requestUrl, headers } = getRequestTarget(target)
+        return new SDKTransportAdapter(new HTTPTransport(requestUrl, headers))
       }
 
       case 'websocket': {
-        const headers = this.extractHeaders(urlParts)
-        const wsTransport = new WebSocketTransport(url, headers)
-        return new SDKTransportAdapter(wsTransport)
+        const { url: requestUrl, headers } = getRequestTarget(target)
+        return new SDKTransportAdapter(new WebSocketTransport(requestUrl, headers))
       }
 
       case 'tcp': {
@@ -203,19 +202,6 @@ export class MCPConnectionPool {
       default:
         throw new Error(`Unsupported transport: ${transport}`)
     }
-  }
-
-  /**
-   * Extract headers from URL parameters
-   */
-  private extractHeaders(urlParts: URL): Record<string, string> {
-    const headers: Record<string, string> = {}
-    urlParts.searchParams.forEach((value, key) => {
-      if (key.startsWith('header_')) {
-        headers[key.replace('header_', '')] = value
-      }
-    })
-    return headers
   }
 
   /**
@@ -247,18 +233,20 @@ export class MCPConnectionPool {
    */
   private async evictLeastRecentlyUsed(): Promise<void> {
     let lruKey: string | null = null
+    let lruUrl = ''
     let lruTime = new Date(Date.now() + 1) // Initialize to future to ensure first entry is always selected
 
     for (const [key, conn] of this.connections) {
       if (conn.lastUsed <= lruTime) {
         lruTime = conn.lastUsed
         lruKey = key
+        lruUrl = conn.url
       }
     }
 
     if (lruKey) {
       await this.removeConnection(lruKey)
-      logger.info(`♻️ Evicted LRU connection: ${lruKey}`)
+      logger.info(`♻️ Evicted LRU connection: ${redactServerUrl(lruUrl)}`)
     }
   }
 
@@ -281,11 +269,11 @@ export class MCPConnectionPool {
   private startMaintenanceTasks(): void {
     // Health check timer
     this.healthCheckTimer = setInterval(async () => {
-      for (const [key, conn] of this.connections) {
+      for (const conn of this.connections.values()) {
         const healthy = await this.checkHealth(conn)
         if (!healthy) {
           conn.healthy = false
-          logger.warn(`⚠️ Connection unhealthy: ${key}`)
+          logger.warn(`⚠️ Connection unhealthy: ${redactServerUrl(conn.url)}`)
         }
       }
     }, this.config.healthCheckInterval)
@@ -301,12 +289,12 @@ export class MCPConnectionPool {
 
         if (age > this.config.connectionTTL || idle > this.config.idleTimeout) {
           keysToRemove.push(key)
+          logger.info(`🧹 Cleaning up connection: ${redactServerUrl(conn.url)}`)
         }
       }
 
       for (const key of keysToRemove) {
         await this.removeConnection(key)
-        logger.info(`🧹 Cleaned up connection: ${key}`)
       }
     }, this.config.idleTimeout / 2)
   }
@@ -358,7 +346,7 @@ export class MCPConnectionPool {
       byTransport[conn.transport] = (byTransport[conn.transport] || 0) + 1
       totalUseCount += conn.useCount
       byUseCount.push({
-        url: conn.url,
+        url: redactServerUrl(conn.url),
         useCount: conn.useCount,
         ageMs: now - conn.connectedAt.getTime(),
       })

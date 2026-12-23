@@ -161,8 +161,6 @@ describe('Protocol Transports', () => {
 
       it('should handle connection errors', async () => {
         transport = new WebSocketTransport('ws://localhost:8080')
-        // Transport re-emits WS errors — prevent uncaught 'error' event
-        transport.on('error', () => {})
 
         const p = transport.connect()
         const ws = wsInstances[wsInstances.length - 1]
@@ -284,8 +282,6 @@ describe('Protocol Transports', () => {
       it('should handle connection errors', async () => {
         socketConnectBehavior.mode = 'manual'
         transport = new TCPTransport('localhost', 9999)
-        // Transport re-emits socket errors — prevent uncaught 'error' event
-        transport.on('error', () => {})
 
         const p = transport.connect()
         const socket = socketInstances[socketInstances.length - 1]
@@ -297,11 +293,11 @@ describe('Protocol Transports', () => {
       it('should handle connection timeout', async () => {
         socketConnectBehavior.mode = 'manual'
         transport = new TCPTransport('localhost', 9999)
-        transport.on('error', () => {})
 
-        // Real 10s timeout — no fake timers to avoid OOM
+        ;(transport as any).connectTimeout = 50
+
         await expect(transport.connect()).rejects.toThrow('Connection timeout')
-      }, 15000)
+      })
     })
 
     describe('messaging', () => {
@@ -496,14 +492,12 @@ describe('Protocol Transports', () => {
     let mockTransport: any
 
     beforeEach(() => {
-      // Create a proper mock transport with EventEmitter capabilities
-      // receive() returns a hanging promise by default to prevent the adapter's
-      // receiveLoop from spinning and creating thousands of timeout promises (OOM)
+      // An open connection without messages: receive() stays pending.
       mockTransport = Object.assign(new EventEmitter(), {
         connect: vi.fn().mockResolvedValue(undefined),
         disconnect: vi.fn().mockResolvedValue(undefined),
         send: vi.fn().mockResolvedValue(undefined),
-        receive: vi.fn().mockReturnValue(new Promise(() => {})),
+        receive: vi.fn(() => ({ next: () => new Promise(() => {}) })),
         isConnected: vi.fn().mockReturnValue(true),
         formatter: {},
       })
@@ -548,7 +542,9 @@ describe('Protocol Transports', () => {
       })
 
       it('should handle receive errors', async () => {
-        mockTransport.receive.mockRejectedValueOnce(new Error('Receive failed'))
+        mockTransport.receive.mockReturnValueOnce({
+          next: () => Promise.reject(new Error('Receive failed')),
+        })
 
         adapter = new SDKTransportAdapter(mockTransport)
         const errorHandler = vi.fn()
@@ -559,7 +555,7 @@ describe('Protocol Transports', () => {
         // Wait for receive loop to hit the error
         await new Promise((resolve) => setTimeout(resolve, 150))
 
-        expect(errorHandler).toHaveBeenCalledWith(expect.any(Error))
+        expect(errorHandler).toHaveBeenCalledWith(new Error('Receive failed'))
       })
 
       it('should stop receiving on close', async () => {

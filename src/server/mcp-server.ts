@@ -38,7 +38,7 @@ import { findDestructiveStatements } from '../utils/sql-statements.js'
 import { getMetricsCollector } from '../monitoring/MetricsCollector.js'
 import { FederationManager } from '../federation/index.js'
 import { isServerAllowed, loadAuthConfig } from './server-auth.config.js'
-import { parseServerUrl, type ServerTransport } from '../client/server-url.js'
+import { parseServerUrl, redactServerUrl, type ServerTransport } from '../client/server-url.js'
 import dotenv from 'dotenv'
 
 // Load environment variables
@@ -110,7 +110,7 @@ class DuckDBMCPServer {
           enabled: true,
           config: {
             cacheConfig: {
-              cacheDir: process.env.MCP_CACHE_DIR || '/tmp/mcp-cache',
+              cacheDir: process.env.MCP_CACHE_DIR,
               defaultTTL: parseInt(process.env.MCP_CACHE_TTL || '300000'), // 5 minutes default
               maxSize: parseInt(process.env.MCP_CACHE_SIZE || '104857600'), // 100MB default
             },
@@ -770,7 +770,9 @@ class DuckDBMCPServer {
               tools: server?.tools?.length || 0,
             })
 
-            logger.info(`✅ Attached MCP server '${alias}' at ${url} (authenticated)`)
+            logger.info(
+              `✅ Attached MCP server '${alias}' at ${redactServerUrl(url)} (authenticated)`
+            )
 
             return {
               content: [
@@ -827,7 +829,7 @@ class DuckDBMCPServer {
                       success: true,
                       servers: servers.map((s) => ({
                         alias: s.alias,
-                        url: s.url,
+                        url: redactServerUrl(s.url),
                         transport: s.transport,
                         resources: s.resources?.length || 0,
                         tools: s.tools?.length || 0,
