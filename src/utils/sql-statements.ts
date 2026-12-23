@@ -348,3 +348,27 @@ export function toReadOnlySubquery(query: string): string {
   }
   return `(${statement.text})`
 }
+
+/**
+ * Add `LIMIT` to a read query whose outermost level has none. Any other text is
+ * returned unchanged.
+ */
+export function withRowLimit(sql: string, limit: number): string {
+  const { statements, ambiguous } = scanSql(sql)
+  if (ambiguous || statements.length !== 1) return sql
+
+  const { tokens, text } = statements[0]
+  const verb = tokens.find((token) => token.text !== '(')?.text ?? ''
+  if (!['SELECT', 'FROM', 'WITH', 'VALUES', 'TABLE'].includes(verb) || findNestedWrite(tokens)) {
+    return sql
+  }
+
+  let depth = 0
+  for (const token of tokens) {
+    if (token.text === '(') depth++
+    else if (token.text === ')') depth--
+    else if (depth === 0 && token.type === 'word' && token.text === 'LIMIT') return sql
+  }
+  // On its own line, so that a final `--` comment does not hide it.
+  return `${text}\nLIMIT ${limit}`
+}

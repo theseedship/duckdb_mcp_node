@@ -1,6 +1,6 @@
 # Changelog
 
-## [1.7.8] (unreleased)
+## [1.7.8] (2026-12-23)
 
 ### Security
 
@@ -11,9 +11,11 @@
 ### Changed
 
 - HTTP servers are attached with the standard MCP protocol (Streamable HTTP). Servers with only the former private endpoints can no longer be attached.
+- `federate_query` and `mcp://` addresses in SQL, which did not work, are removed from the bundled server.
 
 ### Fixed
 
+- Row limit applied to every read query; failed tool calls flagged with `isError`; query parameters no longer ignored; fixes to spaces, MotherDuck and Parquet tools.
 - TCP: accented characters split between two packets. WebSocket and TCP: no reconnection after a detach. Connection pool: retries work.
 
 **Upgrade notes**: see [docs/CHANGELOG.md](docs/CHANGELOG.md).
