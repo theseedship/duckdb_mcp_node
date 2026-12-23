@@ -5,11 +5,18 @@
 
 import { z } from 'zod'
 import { DuckDBService } from '../duckdb/service.js'
-import { DuckLakeService } from '../service/ducklake.js'
+import { DuckLakeService, parseVersion } from '../service/ducklake.js'
 import { SpaceContextFactory } from '../context/SpaceContext.js'
 import { DuckLakeSpaceAdapter } from '../adapters/DuckLakeSpaceAdapter.js'
 import { logger } from '../utils/logger.js'
 import { openComputeSession } from '../compute-session.js'
+import {
+  escapeIdentifier,
+  escapeString,
+  escapeTablePath,
+  parseRowLimit,
+} from '../utils/sql-escape.js'
+import { toReadOnlySubquery } from '../utils/sql-statements.js'
 
 /**
  * Input schema for ducklake.attach tool
@@ -194,8 +201,8 @@ export class DuckLakeToolHandlers {
           // List all snapshots
           const result = await this.duckdb.executeQuery(`
             SELECT version, timestamp, operation, operation_parameters
-            FROM ducklake_${input.catalogName}._delta_log
-            WHERE table_name = '${tableName}'
+            FROM ${escapeIdentifier(`ducklake_${input.catalogName}`)}._delta_log
+            WHERE table_name = ${escapeString(tableName)}
             ORDER BY version DESC
             LIMIT 100
           `)
@@ -216,7 +223,7 @@ export class DuckLakeToolHandlers {
             throw new Error('Version required for details action')
           }
 
-          const deltaLog = await catalog.getDeltaLog(tableName, Number(input.version))
+          const deltaLog = await catalog.getDeltaLog(tableName, parseVersion(input.version))
           if (!deltaLog) {
             throw new Error(`Version ${input.version} not found for table ${tableName}`)
           }
@@ -236,20 +243,19 @@ export class DuckLakeToolHandlers {
             throw new Error('Version and targetTableName required for clone action')
           }
 
-          // Clone table at specific version
-          const data = await catalog.timeTravel(tableName, Number(input.version))
-
-          if (data.length > 0) {
-            // Create target table with data
-            const targetTable = input.spaceId
-              ? `space_${input.spaceId}.${input.targetTableName}`
-              : input.targetTableName
-
-            await this.duckdb.executeQuery(`
-              CREATE TABLE ${targetTable} AS
-              SELECT * FROM (${JSON.stringify(data)})
-            `)
+          const version = parseVersion(input.version)
+          const source = await catalog.snapshotSource(tableName, version)
+          if (!source) {
+            throw new Error(`Version ${version} of '${tableName}' records no data file to clone`)
           }
+
+          const space = input.spaceId ? this.spaceFactory?.get(input.spaceId) : undefined
+          const targetTable = space
+            ? `${space.getSchema()}.${input.targetTableName}`
+            : input.targetTableName
+          await this.duckdb.executeQuery(
+            `CREATE TABLE ${escapeTablePath(targetTable)} AS SELECT * FROM ${source}`
+          )
 
           return {
             success: true,
@@ -262,44 +268,7 @@ export class DuckLakeToolHandlers {
             throw new Error('Version required for rollback action')
           }
 
-          // Get data at specific version
-          const data = await catalog.timeTravel(tableName, Number(input.version))
-
-          // Truncate current table and insert old data
-          await this.duckdb.executeQuery(`TRUNCATE TABLE ${tableName}`)
-
-          if (data.length > 0) {
-            // Insert old data back
-            const columns = Object.keys(data[0]).join(', ')
-            const values = data
-              .map(
-                (row) =>
-                  `(${Object.values(row)
-                    .map((v) => (typeof v === 'string' ? `'${v}'` : v))
-                    .join(', ')})`
-              )
-              .join(', ')
-
-            await this.duckdb.executeQuery(`
-              INSERT INTO ${tableName} (${columns})
-              VALUES ${values}
-            `)
-          }
-
-          // Log the rollback
-          await catalog.commitTransaction(
-            tableName,
-            {
-              additions: [],
-              deletions: [],
-              metadata: {
-                operation: 'ROLLBACK',
-                toVersion: input.version,
-                timestamp: new Date().toISOString(),
-              },
-            },
-            'UPDATE'
-          )
+          await catalog.rollback(tableName, parseVersion(input.version))
 
           return {
             success: true,
@@ -345,43 +314,31 @@ export class DuckLakeToolHandlers {
       const timestamp =
         typeof input.timestamp === 'string' ? new Date(input.timestamp) : input.timestamp
 
-      // Execute time travel query
-      const data = await catalog.timeTravel(tableName, timestamp)
+      const source = await catalog.snapshotSource(tableName, timestamp)
 
-      // Apply query on the time-traveled data
-      // Note: This is a simplified implementation. In production, you'd want
-      // to use DuckDB's native time travel syntax when available
+      // Run the query against a temporary copy of the data at that version.
       const tempTableName = `_tt_${Date.now()}`
 
-      if (data.length > 0) {
+      if (source) {
+        // Checked after the substitution, on the text that will really run.
+        const subquery = toReadOnlySubquery(query.replace(tableName, tempTableName))
+
         // Pin every statement to the same connection so the temp table created
         // below stays visible to the SELECT and DROP. Routed hosts (e.g.
         // deposium_MCPs DuckDBService) split CREATE → write conn and SELECT →
         // read pool by default — without ComputeSession, the SELECT cannot
         // see the temp. Same pattern as graph-* handlers since v1.2.0.
         const session = openComputeSession(this.duckdb)
+        await session.exec(`CREATE TEMPORARY TABLE ${tempTableName} AS SELECT * FROM ${source}`)
 
-        // Create temporary table with time-traveled data
-        const values = data
-          .map(
-            (row) =>
-              `(${Object.values(row)
-                .map((v) => (typeof v === 'string' ? `'${v}'` : v))
-                .join(', ')})`
+        let result: any[]
+        try {
+          result = await session.exec(
+            `SELECT * FROM ${subquery} LIMIT ${parseRowLimit(input.limit, 100)}`
           )
-          .join(', ')
-
-        await session.exec(`
-          CREATE TEMPORARY TABLE ${tempTableName} AS
-          SELECT * FROM VALUES ${values}
-        `)
-
-        // Execute the user's query on the time-traveled data
-        const queryWithTempTable = query.replace(tableName, tempTableName)
-        const result = await session.exec(`${queryWithTempTable} LIMIT ${input.limit}`)
-
-        // Clean up
-        await session.exec(`DROP TABLE IF EXISTS ${tempTableName}`)
+        } finally {
+          await session.exec(`DROP TABLE IF EXISTS ${tempTableName}`)
+        }
 
         return {
           success: true,
@@ -414,16 +371,16 @@ export class DuckLakeToolHandlers {
     const queries: string[] = []
 
     if (config.endpoint) {
-      queries.push(`SET s3_endpoint='${config.endpoint}'`)
+      queries.push(`SET s3_endpoint=${escapeString(config.endpoint)}`)
     }
     if (config.region) {
-      queries.push(`SET s3_region='${config.region}'`)
+      queries.push(`SET s3_region=${escapeString(config.region)}`)
     }
     if (config.accessKeyId) {
-      queries.push(`SET s3_access_key_id='${config.accessKeyId}'`)
+      queries.push(`SET s3_access_key_id=${escapeString(config.accessKeyId)}`)
     }
     if (config.secretAccessKey) {
-      queries.push(`SET s3_secret_access_key='${config.secretAccessKey}'`)
+      queries.push(`SET s3_secret_access_key=${escapeString(config.secretAccessKey)}`)
     }
     queries.push(`SET s3_use_ssl=${config.useSSL ? 'true' : 'false'}`)
     queries.push(`SET s3_url_style='path'`) // Common for MinIO
@@ -470,9 +427,23 @@ export function createDuckLakeToolHandlers(
     handlers.setSpaceFactory(spaceFactory)
   }
 
+  // Nothing upstream checks the arguments: parsing also applies the defaults.
+  const validated =
+    <T>(schema: z.ZodType<T>, run: (input: T) => Promise<any>) =>
+    async (input: unknown): Promise<any> => {
+      const parsed = schema.safeParse(input)
+      return parsed.success
+        ? run(parsed.data)
+        : { success: false, error: `Invalid arguments: ${z.prettifyError(parsed.error)}` }
+    }
+
   return {
-    'ducklake.attach': (input: any) => handlers.attach(input),
-    'ducklake.snapshots': (input: any) => handlers.snapshots(input),
-    'ducklake.time_travel': (input: any) => handlers.timeTravel(input),
+    'ducklake.attach': validated(DuckLakeAttachInputSchema, (input) => handlers.attach(input)),
+    'ducklake.snapshots': validated(DuckLakeSnapshotsInputSchema, (input) =>
+      handlers.snapshots(input)
+    ),
+    'ducklake.time_travel': validated(DuckLakeTimeTravelInputSchema, (input) =>
+      handlers.timeTravel(input)
+    ),
   }
 }

@@ -5,6 +5,7 @@
 import { DuckDBService, getDuckDBService } from '../duckdb/service.js'
 import { z } from 'zod'
 import { escapeIdentifier, escapeString } from '../utils/sql-escape.js'
+import { toReadOnlySubquery } from '../utils/sql-statements.js'
 
 // Export schemas for external validation
 export const nativeToolSchemas = {
@@ -276,16 +277,17 @@ export const nativeToolHandlers = {
     }
 
     try {
+      const source = toReadOnlySubquery(query)
       let exportQuery = ''
       switch (validated.format) {
         case 'csv':
-          exportQuery = `COPY (${query}) TO ${escapeString(validated.path)} WITH (FORMAT CSV, HEADER)`
+          exportQuery = `COPY ${source} TO ${escapeString(validated.path)} WITH (FORMAT CSV, HEADER)`
           break
         case 'parquet':
-          exportQuery = `COPY (${query}) TO ${escapeString(validated.path)} (FORMAT PARQUET)`
+          exportQuery = `COPY ${source} TO ${escapeString(validated.path)} (FORMAT PARQUET)`
           break
         case 'json':
-          exportQuery = `COPY (${query}) TO ${escapeString(validated.path)} (FORMAT JSON)`
+          exportQuery = `COPY ${source} TO ${escapeString(validated.path)} (FORMAT JSON)`
           break
       }
 

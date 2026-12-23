@@ -3,6 +3,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { DuckDBService } from '../duckdb/service.js'
 import { HTTPTransport, WebSocketTransport, TCPTransport } from '../protocol/index.js'
 import { logger } from '../utils/logger.js'
+import { escapeIdentifier, escapeString } from '../utils/sql-escape.js'
 import { SDKTransportAdapter } from '../protocol/sdk-transport-adapter.js'
 import { getStdioParameters, resolveServerTarget, type ServerTransport } from './server-url.js'
 
@@ -379,7 +380,7 @@ export class MCPClient {
         await fs.writeFile(tempFile, data)
 
         // Create table directly from CSV file
-        const sql = `CREATE OR REPLACE TABLE ${tableName} AS SELECT * FROM read_csv_auto('${tempFile}')`
+        const sql = `CREATE OR REPLACE TABLE ${escapeIdentifier(tableName)} AS SELECT * FROM read_csv_auto(${escapeString(tempFile)})`
         await this.duckdb.executeQuery(sql)
       } finally {
         // Clean up temp file
@@ -392,7 +393,7 @@ export class MCPClient {
     } else if (data && typeof data === 'object' && data.type === 'parquet') {
       // Parquet file already saved to temp location
       try {
-        const sql = `CREATE OR REPLACE TABLE ${tableName} AS SELECT * FROM read_parquet('${data.path}')`
+        const sql = `CREATE OR REPLACE TABLE ${escapeIdentifier(tableName)} AS SELECT * FROM read_parquet(${escapeString(data.path)})`
         await this.duckdb.executeQuery(sql)
       } finally {
         // Clean up temp file

@@ -15,6 +15,7 @@
  */
 
 import { escapeIdentifier } from '../utils/sql-escape.js'
+import { toWhereExpression } from '../utils/sql-statements.js'
 import { openComputeSession, type ComputeSession, type DuckDBLike } from '../compute-session.js'
 import type { GraphInputBase } from '../types/graph-schemas.js'
 import { GraphError } from '../errors/graph-errors.js'
@@ -26,6 +27,19 @@ export function tempTablePrefix(): string {
   const ts = Date.now()
   const rand = Math.random().toString(36).slice(2, 8)
   return `_graph_${ts}_${rand}`
+}
+
+/**
+ * WHERE clause for the caller's filter, or an empty string. The filter stays a
+ * SQL expression, but it cannot end the statement or leave its parentheses.
+ */
+function filterClause(config: GraphInputBase): string {
+  if (!config.filter) return ''
+  try {
+    return ` WHERE ${toWhereExpression(config.filter)}`
+  } catch (error) {
+    throw new GraphError('INVALID_FILTER', (error as Error).message, { cause: error })
+  }
 }
 
 /**
@@ -76,7 +90,7 @@ export async function validateGraphTables(
   const nodeIdCol = escapeIdentifier(config.node_id_column)
   const sourceCol = escapeIdentifier(config.source_column)
   const targetCol = escapeIdentifier(config.target_column)
-  const where = config.filter ? ` WHERE ${config.filter}` : ''
+  const where = filterClause(config)
 
   // v1.4.0: classify validation failures so hosts can route fallbacks
   // without grepping error messages. The single try wraps every probe
@@ -144,11 +158,8 @@ export async function validateGraphTables(
  */
 export function buildEdgeSubquery(config: GraphInputBase): string {
   const edgeTable = escapeIdentifier(config.edge_table)
-  if (config.filter) {
-    // The filter is a raw WHERE clause — wrap in subquery
-    return `(SELECT * FROM ${edgeTable} WHERE ${config.filter})`
-  }
-  return edgeTable
+  const where = filterClause(config)
+  return where ? `(SELECT * FROM ${edgeTable}${where})` : edgeTable
 }
 
 /**
@@ -182,7 +193,7 @@ export function buildEdgeSubquery(config: GraphInputBase): string {
 export function buildNodeSubquery(config: GraphInputBase): string {
   const nodeTable = escapeIdentifier(config.node_table)
   const nodeIdCol = escapeIdentifier(config.node_id_column)
-  const where = config.filter ? ` WHERE ${config.filter}` : ''
+  const where = filterClause(config)
   return `(SELECT DISTINCT ${nodeIdCol} FROM ${nodeTable}${where})`
 }
 
