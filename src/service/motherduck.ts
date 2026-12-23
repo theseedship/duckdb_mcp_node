@@ -5,6 +5,7 @@
 
 import { DuckDBService } from '../duckdb/service.js'
 import { logger } from '../utils/logger.js'
+import { escapeIdentifier, escapeString, escapeTablePath } from '../utils/sql-escape.js'
 
 export interface MotherDuckConfig {
   token: string
@@ -46,11 +47,11 @@ export class MotherDuckService {
       const connectionString = this.buildConnectionString(config)
 
       // Execute ATTACH command
-      await this.duckdb.executeQuery(`ATTACH '${connectionString}' AS motherduck`)
+      await this.duckdb.executeQuery(`ATTACH ${escapeString(connectionString)} AS motherduck`)
 
       // Set the database if specified
       if (config.database) {
-        await this.duckdb.executeQuery(`USE motherduck.${config.database}`)
+        await this.duckdb.executeQuery(`USE motherduck.${escapeIdentifier(config.database)}`)
         this.attachedDatabase = config.database
       }
 
@@ -148,7 +149,9 @@ export class MotherDuckService {
     }
 
     try {
-      await this.duckdb.executeQuery(`CREATE DATABASE IF NOT EXISTS motherduck.${name}`)
+      await this.duckdb.executeQuery(
+        `CREATE DATABASE IF NOT EXISTS motherduck.${escapeIdentifier(name)}`
+      )
       logger.debug(`Created MotherDuck database: ${name}`)
     } catch (error) {
       const errorMsg = error instanceof Error ? error.message : 'Unknown error'
@@ -164,14 +167,10 @@ export class MotherDuckService {
       throw new Error('Not connected to MotherDuck')
     }
 
-    const targetTable = cloudTable || localTable
-    const targetPath = this.attachedDatabase
-      ? `motherduck.${this.attachedDatabase}.${targetTable}`
-      : `motherduck.${targetTable}`
-
     try {
+      const targetPath = this.cloudPath(cloudTable || localTable)
       await this.duckdb.executeQuery(
-        `CREATE OR REPLACE TABLE ${targetPath} AS SELECT * FROM ${localTable}`
+        `CREATE OR REPLACE TABLE ${targetPath} AS SELECT * FROM ${escapeTablePath(localTable)}`
       )
       logger.debug(`Shared table ${localTable} to MotherDuck as ${targetPath}`)
     } catch (error) {
@@ -189,13 +188,11 @@ export class MotherDuckService {
     }
 
     const targetTable = localTable || cloudTable
-    const sourcePath = this.attachedDatabase
-      ? `motherduck.${this.attachedDatabase}.${cloudTable}`
-      : `motherduck.${cloudTable}`
 
     try {
+      const sourcePath = this.cloudPath(cloudTable)
       await this.duckdb.executeQuery(
-        `CREATE OR REPLACE TABLE ${targetTable} AS SELECT * FROM ${sourcePath}`
+        `CREATE OR REPLACE TABLE ${escapeTablePath(targetTable)} AS SELECT * FROM ${sourcePath}`
       )
       logger.debug(`Imported table ${sourcePath} from MotherDuck as ${targetTable}`)
     } catch (error) {
@@ -222,10 +219,25 @@ export class MotherDuckService {
     }
   }
 
+  /** Quoted path of a table in the attached cloud database */
+  private cloudPath(table: string): string {
+    return this.attachedDatabase
+      ? `motherduck.${escapeIdentifier(this.attachedDatabase)}.${escapeTablePath(table)}`
+      : `motherduck.${escapeTablePath(table)}`
+  }
+
   /**
    * Build MotherDuck connection string
    */
   private buildConnectionString(config: MotherDuckConfig): string {
+    // The values are placed in a URL-like string: refuse its separators, so that
+    // one value cannot set another parameter.
+    if (!/^[\w.~+/=-]+$/.test(config.token)) throw new Error('Invalid MotherDuck token')
+    if (config.endpoint && !/^[\w.:/-]+$/.test(config.endpoint)) {
+      throw new Error('Invalid MotherDuck endpoint')
+    }
+    if (config.database) escapeIdentifier(config.database)
+
     // MotherDuck connection format: md:[database]?motherduck_token=<token>
     let connectionString = 'md:'
 

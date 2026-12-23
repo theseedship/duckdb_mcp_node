@@ -55,6 +55,7 @@ export const JsonToParquetArgsSchema = z.object({
   json_data: z.union([z.array(z.any()), z.string().min(1)]).optional(),
   json_url: z.string().min(1).optional(),
   output_path: z.string().min(1),
+  /** Ignored since v1.7.6: the working table is private and always removed. */
   table_name: z.string().min(1).optional(),
 })
 
@@ -124,7 +125,7 @@ export async function handleJsonToParquet(
 }> {
   try {
     const validatedArgs = JsonToParquetArgsSchema.parse(args)
-    const { json_data, json_url, output_path, table_name } = validatedArgs
+    const { json_data, json_url, output_path } = validatedArgs
 
     // Directory creation happens in Node, outside the engine sandbox, so it is
     // skipped when a sandbox is active; the COPY below is then refused by the engine.
@@ -135,7 +136,8 @@ export async function handleJsonToParquet(
       fs.mkdirSync(outputDir, { recursive: true })
     }
 
-    const tempTable = table_name || `temp_json_${Date.now()}`
+    // Never a caller-chosen name: loading replaces the table of that name.
+    const tempTable = `temp_json_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
 
     try {
       await loadJsonData(duckdb, tempTable, json_data, json_url)
@@ -150,25 +152,18 @@ export async function handleJsonToParquet(
 
       const fileSize = fs.existsSync(output_path) ? fs.statSync(output_path).size : 0
 
-      if (!table_name) {
-        await duckdb.executeQuery(`DROP TABLE IF EXISTS ${escapeIdentifier(tempTable)}`)
-      }
-
       return {
         success: true,
         output_path,
         row_count: Number(stats[0].row_count),
         file_size: fileSize,
       }
-    } catch (error) {
-      if (!table_name) {
-        try {
-          await duckdb.executeQuery(`DROP TABLE IF EXISTS ${escapeIdentifier(tempTable)}`)
-        } catch {
-          // Ignore cleanup errors
-        }
+    } finally {
+      try {
+        await duckdb.executeQuery(`DROP TABLE IF EXISTS ${escapeIdentifier(tempTable)}`)
+      } catch {
+        // Ignore cleanup errors
       }
-      throw error
     }
   } catch (error) {
     logger.error('json_to_parquet failed', error)
@@ -382,7 +377,8 @@ export const dataHelperToolDefinitions = [
         },
         table_name: {
           type: 'string',
-          description: 'Optional temporary table name (will be cleaned up)',
+          description: 'Ignored: a private working table is used and removed',
+          deprecated: true,
         },
       },
       required: ['output_path'],

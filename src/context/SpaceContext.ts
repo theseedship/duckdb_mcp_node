@@ -8,6 +8,7 @@
 
 import { DuckDBService } from '../duckdb/service.js'
 import { logger } from '../utils/logger.js'
+import { escapeString } from '../utils/sql-escape.js'
 
 /**
  * Configuration for space contexts
@@ -265,8 +266,8 @@ export class SpaceContext {
 
     await duckdb.executeQuery(`
       INSERT INTO ${catalogName}._catalog_metadata
-      VALUES ('${catalogName}', '${catalogLocation}', '${properties.format}',
-              CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, '${JSON.stringify(properties)}')
+      VALUES (${escapeString(catalogName)}, ${escapeString(catalogLocation)}, ${escapeString(properties.format)},
+              CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ${escapeString(JSON.stringify(properties))})
       ON CONFLICT DO NOTHING
     `)
 

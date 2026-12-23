@@ -2,10 +2,14 @@
  * Tests for DuckLake MCP Tools
  */
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
 import { DuckDBService, createDuckDBService } from '../duckdb/service.js'
 import { SpaceContextFactory } from '../context/SpaceContext.js'
-import { DuckLakeToolHandlers } from './ducklake-tools.js'
+import { DuckLakeCatalog, DuckLakeService } from '../service/ducklake.js'
+import { createDuckLakeToolHandlers, DuckLakeToolHandlers } from './ducklake-tools.js'
 
 describe('DuckLakeToolHandlers', () => {
   let duckdb: DuckDBService
@@ -192,6 +196,155 @@ describe('DuckLakeToolHandlers', () => {
       expect(result).toBeDefined()
       expect(result.success).toBe(false)
       expect(result.error).toContain('Unknown action')
+    })
+  })
+
+  describe('versions backed by data files', () => {
+    let dir: string
+    let tools: ReturnType<typeof createDuckLakeToolHandlers>
+    let catalog: DuckLakeCatalog
+    const table = { catalogName: 'files', tableName: 'items' }
+    const ids = async (name = 'items') =>
+      (await duckdb.executeQuery(`SELECT id FROM ${name} ORDER BY id`)).map((row) => row.id)
+
+    beforeEach(async () => {
+      dir = mkdtempSync(join(tmpdir(), "duck'lake-"))
+      const file = (name: string) => join(dir, `${name}.parquet`)
+      const write = (name: string, sql: string) => duckdb.exportToFile(sql, file(name), 'parquet')
+      await write('a', "SELECT 1 AS id, 'it''s' AS label")
+      await write('b', "SELECT 2 AS id, 'b' AS label")
+
+      const service = new DuckLakeService(duckdb)
+      catalog = await service.createCatalog('files', dir)
+      await catalog.commitTransaction('items', { additions: [file('a')], deletions: [] })
+      await catalog.commitTransaction('items', { additions: [file('b')], deletions: [] })
+      await catalog.commitTransaction('items', { additions: [], deletions: [] }, 'OPTIMIZE')
+      await duckdb.executeQuery(
+        "CREATE TABLE items (label VARCHAR NOT NULL, id INTEGER); INSERT INTO items VALUES ('z', 9)"
+      )
+      tools = createDuckLakeToolHandlers(duckdb)
+    })
+
+    afterEach(async () => {
+      await duckdb.executeQuery('DROP SCHEMA IF EXISTS ducklake_files CASCADE')
+      await duckdb.executeQuery('DROP TABLE IF EXISTS items; DROP TABLE IF EXISTS copy')
+      rmSync(dir, { recursive: true, force: true })
+    })
+
+    it('restores a complete version and logs it', async () => {
+      const result = await tools['ducklake.snapshots']({ ...table, action: 'rollback', version: 1 })
+      expect(result).toMatchObject({ success: true })
+      expect(await duckdb.executeQuery('SELECT id, label FROM items')).toEqual([
+        { id: 1, label: "it's" },
+      ])
+      expect(await catalog.getTableVersion('items')).toBe(4)
+
+      // The new version records the whole table, so it can be restored in turn.
+      const again = await tools['ducklake.snapshots']({
+        ...table,
+        action: 'rollback',
+        version: '4',
+      })
+      expect(again).toMatchObject({ success: true })
+      expect(await ids()).toEqual([1])
+    })
+
+    it.each([
+      [2, 'only part of its data files'],
+      [3, 'records no data file'],
+      [99, 'No data found'],
+      ['1 OR 1=1', 'Invalid version'],
+    ])('leaves the table alone when version %s cannot be restored', async (version, message) => {
+      const result = await tools['ducklake.snapshots']({ ...table, action: 'rollback', version })
+      expect(result.success).toBe(false)
+      expect(result.error).toContain(message)
+      expect(await ids()).toEqual([9])
+    })
+
+    it('undoes everything when a step fails', async () => {
+      await duckdb.executeQuery('ALTER TABLE items ALTER id SET DATA TYPE DATE USING NULL')
+      const result = await tools['ducklake.snapshots']({ ...table, action: 'rollback', version: 1 })
+      expect(result.success).toBe(false)
+      expect(await duckdb.executeQuery('SELECT label FROM items')).toEqual([{ label: 'z' }])
+      expect(await catalog.getTableVersion('items')).toBe(3)
+    })
+
+    it('keeps the writes other requests make while a rollback fails', async () => {
+      await duckdb.executeQuery('ALTER TABLE items ALTER id SET DATA TYPE DATE USING NULL')
+      await duckdb.executeQuery('CREATE OR REPLACE TABLE other (n INTEGER)')
+      const others = async () => {
+        for (let n = 0; n < 50; n++) await duckdb.executeQuery(`INSERT INTO other VALUES (${n})`)
+      }
+      const [result] = await Promise.all([
+        tools['ducklake.snapshots']({ ...table, action: 'rollback', version: 1 }),
+        others(),
+      ])
+      expect(result.success).toBe(false)
+      const [{ count }] = await duckdb.executeQuery('SELECT count(*)::INTEGER AS count FROM other')
+      expect(count).toBe(50)
+      await duckdb.executeQuery('DROP TABLE other')
+    })
+
+    describe('when a temporary object has the name of the table', () => {
+      const rollback = async (tableName: string) => {
+        const [{ files }] = await duckdb.executeQuery(
+          'SELECT files FROM ducklake_files._delta_log WHERE version = 1'
+        )
+        const additions = JSON.parse(files).map((file: { path: string }) => file.path)
+        if (tableName !== 'items') {
+          await catalog.commitTransaction(tableName, { additions, deletions: [] })
+        }
+        return tools['ducklake.snapshots']({ ...table, tableName, action: 'rollback', version: 1 })
+      }
+
+      it.each([
+        ['TABLE', 'items'],
+        ['TABLE', 'main.items'],
+        ['TABLE', 'MAIN.Items'],
+        ['VIEW', 'items'],
+        ['VIEW', 'main.items'],
+      ])('refuses a temporary %s given as %s', async (kind, name) => {
+        await duckdb.executeQuery(`CREATE TEMP ${kind} items AS SELECT 5 AS id`)
+        const result = await rollback(name)
+        await duckdb.executeQuery(`DROP ${kind} temp.items`)
+        expect(result.error).toContain('temporary table or view')
+        expect(await ids()).toEqual([9])
+      })
+
+      it('restores the permanent table when its full name is given', async () => {
+        await duckdb.executeQuery('CREATE TEMP TABLE items AS SELECT 5 AS id')
+        const result = await rollback('memory.main.items')
+        expect(await ids()).toEqual([5])
+        await duckdb.executeQuery('DROP TABLE temp.items')
+        expect(result).toMatchObject({ success: true })
+        expect(await ids()).toEqual([1])
+      })
+    })
+
+    it('clones a version', async () => {
+      const args = { ...table, action: 'clone', version: 1, targetTableName: 'copy' }
+      expect(await tools['ducklake.snapshots'](args)).toMatchObject({ success: true })
+      expect(await ids('copy')).toEqual([1])
+    })
+
+    it('lists by default and refuses an unknown action', async () => {
+      const list = await tools['ducklake.snapshots'](table)
+      expect(list.snapshots).toHaveLength(3)
+      const unknown = await tools['ducklake.snapshots']({ ...table, action: 'purge' })
+      expect(unknown).toMatchObject({ success: false })
+      expect(unknown.error).toContain('Invalid arguments')
+    })
+
+    it('queries a past version, read-only', async () => {
+      const query = 'SELECT label FROM items ORDER BY id;'
+      const args = { ...table, timestamp: 1, query }
+      expect((await tools['ducklake.time_travel'](args)).data).toEqual([{ label: "it's" }])
+
+      for (const unsafe of ['SELECT 1; DELETE FROM items', 'DELETE FROM items']) {
+        const refused = await tools['ducklake.time_travel']({ ...args, query: unsafe })
+        expect(refused.error).toContain('Invalid query')
+      }
+      expect(await ids()).toEqual([9])
     })
   })
 })

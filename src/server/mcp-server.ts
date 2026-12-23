@@ -15,7 +15,12 @@ import {
 import { DuckDBService } from '../duckdb/service.js'
 import { MCPClient } from '../client/MCPClient.js'
 import { VirtualTableManager } from '../client/VirtualTable.js'
-import { escapeIdentifier, escapeString, escapeFilePath } from '../utils/sql-escape.js'
+import {
+  escapeIdentifier,
+  escapeString,
+  escapeFilePath,
+  parseRowLimit,
+} from '../utils/sql-escape.js'
 import { nativeToolHandlers, nativeToolDefinitions } from '../tools/native-tools.js'
 import { createDuckLakeToolHandlers } from '../tools/ducklake-tools.js'
 import {
@@ -28,6 +33,8 @@ import { graphToolDefinitions, graphToolHandlers } from '../tools/graph-tools.js
 import { SpaceContext, SpaceContextFactory } from '../context/SpaceContext.js'
 import { logger } from '../utils/logger.js'
 import { isProductionSecurityMode } from '../utils/security-mode.js'
+import { existsInCurrentSchema } from '../utils/existing-table.js'
+import { findDestructiveStatements } from '../utils/sql-statements.js'
 import { getMetricsCollector } from '../monitoring/MetricsCollector.js'
 import { FederationManager } from '../federation/index.js'
 import { isServerAllowed, loadAuthConfig } from './server-auth.config.js'
@@ -37,6 +44,9 @@ import dotenv from 'dotenv'
 // Load environment variables
 // Use quiet mode to prevent stdout pollution
 dotenv.config({ quiet: true } as any)
+
+/** Characters of a destructive operation shown in the confirmation prompt. */
+const MAX_PREVIEW_LENGTH = 1000
 
 /**
  * DuckDB MCP Server
@@ -545,34 +555,12 @@ class DuckDBMCPServer {
           throw new Error(`Missing arguments for tool: ${name}`)
         }
 
-        // Validate security in production mode with HITL elicitation
-        if (isProductionSecurityMode() && 'sql' in args) {
-          const sql = args.sql as string
-          // Check query size (always enforced)
-          const maxSize = parseInt(process.env.MCP_MAX_QUERY_SIZE || '1000000')
-          if (sql.length > maxSize) {
-            throw new McpError(
-              ErrorCode.InvalidRequest,
-              `Query exceeds maximum size of ${maxSize} characters`
-            )
-          }
-          // Check if destructive — elicit confirmation instead of hard-blocking
-          const operationType = this.classifyDestructiveQuery(sql)
-          if (operationType !== null) {
-            const confirmed = await this.requestDestructiveQueryConfirmation(sql, operationType)
-            if (!confirmed) {
-              throw new McpError(
-                ErrorCode.InvalidRequest,
-                `Destructive operation (${operationType}) blocked — user confirmation required`
-              )
-            }
-          }
-        }
+        await this.confirmDestructiveCall(name, args)
 
         switch (name) {
           case 'query_duckdb': {
             const sql = args.sql as string
-            const limit = (args.limit as number) || 1000
+            const limit = parseRowLimit(args.limit)
 
             // Remove trailing semicolon if present
             const cleanSql = sql.trim().replace(/;\s*$/, '')
@@ -986,7 +974,7 @@ class DuckDBMCPServer {
 
           case 'query_hybrid': {
             const sql = args.sql as string
-            const limit = (args.limit as number) || 1000
+            const limit = parseRowLimit(args.limit)
 
             // Only add LIMIT to SELECT queries for safety
             const isSelectQuery = sql.trim().toUpperCase().startsWith('SELECT')
@@ -1666,73 +1654,85 @@ Checks to perform: ${args.checks || 'nulls, duplicates, ranges'}
   }
 
   /**
-   * Validate SQL query for security
+   * In production mode, ask the user before a call that changes or removes
+   * existing data, and throw when the confirmation is not given.
    */
-  private validateQuery(sql?: string) {
-    if (!sql) return
+  private async confirmDestructiveCall(name: string, args: Record<string, unknown>): Promise<void> {
+    if (!isProductionSecurityMode()) return
 
-    const dangerousPatterns = [
-      /DROP\s+TABLE/i,
-      /TRUNCATE/i,
-      /DELETE\s+FROM/i,
-      /INSERT\s+INTO/i,
-      /UPDATE\s+.*\s+SET/i,
-      /ALTER\s+TABLE/i,
-      /CREATE\s+USER/i,
-      /GRANT/i,
-      /REVOKE/i,
-    ]
+    const operations = new Set<string>()
+    const details: string[] = []
 
-    for (const pattern of dangerousPatterns) {
-      if (pattern.test(sql)) {
+    if ('sql' in args) {
+      const { sql } = args
+      if (typeof sql !== 'string') {
+        throw new McpError(ErrorCode.InvalidParams, 'sql must be a string')
+      }
+      const maxSize = parseInt(process.env.MCP_MAX_QUERY_SIZE || '1000000')
+      if (sql.length > maxSize) {
         throw new McpError(
           ErrorCode.InvalidRequest,
-          'Query contains potentially dangerous operations'
+          `Query exceeds maximum size of ${maxSize} characters`
         )
+      }
+      for (const statement of findDestructiveStatements(sql)) {
+        operations.add(statement.operation)
+        details.push(statement.text)
       }
     }
 
-    // Check query size
-    const maxSize = parseInt(process.env.MCP_MAX_QUERY_SIZE || '1000000')
-    if (sql.length > maxSize) {
+    // Checked whatever the other arguments are: an unused `sql` must not hide it.
+    const toolEffect = await this.describeDestructiveTool(name, args)
+    if (toolEffect) {
+      operations.add(toolEffect)
+      details.push(`${name} ${JSON.stringify(args)}`)
+    }
+
+    if (operations.size === 0) return
+    const operation = [...operations].join(', ')
+    if (!(await this.requestDestructiveQueryConfirmation(details.join(';\n'), operation))) {
       throw new McpError(
         ErrorCode.InvalidRequest,
-        `Query exceeds maximum size of ${maxSize} characters`
+        `Destructive operation (${operation}) blocked — user confirmation required`
       )
     }
   }
 
   /**
-   * Classify whether a SQL query is destructive, returning the operation type or null if safe.
+   * Existing data a tool would overwrite by itself, whatever SQL it is given, or null.
    */
-  private classifyDestructiveQuery(sql: string): string | null {
-    const patterns: Array<[RegExp, string]> = [
-      [/DROP\s+TABLE/i, 'DROP TABLE'],
-      [/TRUNCATE/i, 'TRUNCATE'],
-      [/DELETE\s+FROM/i, 'DELETE'],
-      [/INSERT\s+INTO/i, 'INSERT'],
-      [/UPDATE\s+.*\s+SET/i, 'UPDATE'],
-      [/ALTER\s+TABLE/i, 'ALTER TABLE'],
-      [/CREATE\s+USER/i, 'CREATE USER'],
-      [/GRANT/i, 'GRANT'],
-      [/REVOKE/i, 'REVOKE'],
-    ]
-
-    for (const [pattern, opType] of patterns) {
-      if (pattern.test(sql)) {
-        return opType
-      }
+  private async describeDestructiveTool(
+    name: string,
+    args: Record<string, unknown>
+  ): Promise<string | null> {
+    const replaced = async (table: unknown): Promise<string | null> => {
+      if (typeof table !== 'string') return null
+      const exists = await existsInCurrentSchema(this.duckdb, table)
+      return exists ? `replace table ${table.slice(0, 100)}` : null
     }
 
-    return null
+    switch (name) {
+      case 'load_csv':
+      case 'load_parquet':
+      case 'create_virtual_table':
+        return replaced(args.table_name)
+      case 'motherduck.import_table':
+        return replaced(args.localTable || args.cloudTable)
+      case 'motherduck.share_table':
+        return 'replace a cloud table'
+      case 'ducklake.snapshots':
+        return args.action === 'rollback' ? 'rollback table' : null
+      default:
+        return null
+    }
   }
 
   /**
-   * Request user confirmation for destructive SQL via MCP elicitation.
+   * Request user confirmation for a destructive operation via MCP elicitation.
    * Returns true if the user confirms, false otherwise (including when elicitation is unsupported).
    */
   private async requestDestructiveQueryConfirmation(
-    sql: string,
+    details: string,
     operationType: string
   ): Promise<boolean> {
     try {
@@ -1742,19 +1742,23 @@ Checks to perform: ${args.checks || 'nulls, duplicates, ranges'}
         return false
       }
 
-      const sqlPreview = sql.length > 200 ? sql.substring(0, 200) + '...' : sql
+      const hidden = details.length - MAX_PREVIEW_LENGTH
+      const preview =
+        hidden > 0
+          ? `${details.slice(0, MAX_PREVIEW_LENGTH)}... (${hidden} more characters not shown)`
+          : details
       const timeout = parseInt(process.env.MCP_ELICIT_TIMEOUT || '30000')
 
       const result = await this.server.elicitInput(
         {
-          message: `Destructive SQL operation (${operationType}). Confirm execution?`,
+          message: `Destructive operation (${operationType}). Confirm execution?`,
           requestedSchema: {
             type: 'object',
             properties: {
               confirm: {
                 type: 'boolean',
                 title: 'Confirm execution',
-                description: sqlPreview,
+                description: preview,
               },
             },
             required: ['confirm'],
