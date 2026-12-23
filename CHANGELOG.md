@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.0.0-next.4] (2026-12-23) — pre-release (`npm i @seed-ship/duckdb-mcp-native@next`)
+
+Same security update as 1.7.6, on the DuckDB 2.0.1 line. Users of earlier 2.0.0 pre-releases should upgrade.
+
+- **SQL injection through tool arguments (high):** the row limit of `query_duckdb` and `query_hybrid`, the `filter` of the graph tools, and the names and settings of the DuckLake and MotherDuck tools are now validated or escaped.
+- **Confirmation gate (high):** in production mode, more SQL forms that change or remove data now ask for a confirmation, including the data-modifying `WITH` clauses of DuckDB 2.x, and so do tools that replace an existing table.
+- `json_to_parquet` no longer writes to a table named by the caller; DuckLake `rollback` is transactional.
+
+Details and upgrade notes: the 1.7.6 entry in the [`main` changelog](https://github.com/theseedship/duckdb_mcp_node/blob/main/docs/CHANGELOG.md).
+
 ## [2.0.0-next.3] (2026-12-23) — pre-release (`npm i @seed-ship/duckdb-mcp-native@next`)
 
 Same security update as 1.7.5, on the DuckDB 2.0.1 line. Users of 2.0.0-next.1 and next.2 should upgrade.
