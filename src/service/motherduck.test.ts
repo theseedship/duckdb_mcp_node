@@ -55,7 +55,7 @@ describe('MotherDuckService', () => {
       expect(mockDuckDB.executeQuery).toHaveBeenCalledWith(
         expect.stringContaining("ATTACH 'md:mydb?motherduck_token=test-token-123' AS motherduck")
       )
-      expect(mockDuckDB.executeQuery).toHaveBeenCalledWith('USE motherduck.mydb')
+      expect(mockDuckDB.executeQuery).toHaveBeenCalledWith('USE motherduck."mydb"')
     })
 
     it('should attach with custom endpoint', async () => {
@@ -69,6 +69,16 @@ describe('MotherDuckService', () => {
       expect(mockDuckDB.executeQuery).toHaveBeenCalledWith(
         expect.stringContaining('motherduck_endpoint=custom.motherduck.com')
       )
+    })
+
+    it.each([
+      { token: "t'; DROP TABLE users; --" },
+      { token: 't&motherduck_endpoint=other' },
+      { token: 't', endpoint: 'host?x=1' },
+      { token: 't', database: 'db; DROP TABLE users' },
+    ])('should refuse a value that is more than a plain name: %j', async (config) => {
+      await expect(motherduck.attach(config)).rejects.toThrow(/Invalid/)
+      expect(mockDuckDB.executeQuery).not.toHaveBeenCalled()
     })
 
     it('should throw error on connection failure', async () => {
@@ -164,7 +174,7 @@ describe('MotherDuckService', () => {
       await motherduck.createDatabase('newdb')
 
       expect(mockDuckDB.executeQuery).toHaveBeenCalledWith(
-        'CREATE DATABASE IF NOT EXISTS motherduck.newdb'
+        'CREATE DATABASE IF NOT EXISTS motherduck."newdb"'
       )
     })
 
@@ -183,7 +193,7 @@ describe('MotherDuckService', () => {
       await motherduck.shareTable('local_users')
 
       expect(mockDuckDB.executeQuery).toHaveBeenCalledWith(
-        'CREATE OR REPLACE TABLE motherduck.mydb.local_users AS SELECT * FROM local_users'
+        'CREATE OR REPLACE TABLE motherduck."mydb"."local_users" AS SELECT * FROM "local_users"'
       )
     })
 
@@ -194,7 +204,7 @@ describe('MotherDuckService', () => {
       await motherduck.shareTable('local_users', 'cloud_users')
 
       expect(mockDuckDB.executeQuery).toHaveBeenCalledWith(
-        'CREATE OR REPLACE TABLE motherduck.mydb.cloud_users AS SELECT * FROM local_users'
+        'CREATE OR REPLACE TABLE motherduck."mydb"."cloud_users" AS SELECT * FROM "local_users"'
       )
     })
 
@@ -213,7 +223,7 @@ describe('MotherDuckService', () => {
       await motherduck.importTable('cloud_users')
 
       expect(mockDuckDB.executeQuery).toHaveBeenCalledWith(
-        'CREATE OR REPLACE TABLE cloud_users AS SELECT * FROM motherduck.mydb.cloud_users'
+        'CREATE OR REPLACE TABLE "cloud_users" AS SELECT * FROM motherduck."mydb"."cloud_users"'
       )
     })
 
@@ -224,7 +234,7 @@ describe('MotherDuckService', () => {
       await motherduck.importTable('cloud_users', 'local_users')
 
       expect(mockDuckDB.executeQuery).toHaveBeenCalledWith(
-        'CREATE OR REPLACE TABLE local_users AS SELECT * FROM motherduck.mydb.cloud_users'
+        'CREATE OR REPLACE TABLE "local_users" AS SELECT * FROM motherduck."mydb"."cloud_users"'
       )
     })
 

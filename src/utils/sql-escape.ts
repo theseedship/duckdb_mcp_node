@@ -61,6 +61,31 @@ export function buildQualifiedName(schema: string, table: string): string {
 }
 
 /**
+ * Quote a table name given as `table`, `schema.table` or `catalog.schema.table`.
+ * Each part must be a plain identifier. @since v1.7.6
+ */
+export function escapeTablePath(path: string): string {
+  const parts = String(path ?? '').split('.')
+  if (parts.length > 3) {
+    throw new Error(`Invalid table name: ${path}. Expected [catalog.][schema.]table.`)
+  }
+  return parts.map(escapeIdentifier).join('.')
+}
+
+/**
+ * Validate the row limit of a tool call. The MCP SDK does not check arguments
+ * against the tool's schema, so the value can be of any type. @since v1.7.6
+ */
+export function parseRowLimit(limit: unknown, defaultLimit = 1000): number {
+  if (limit === undefined || limit === null || limit === '') return defaultLimit
+  const value = typeof limit === 'string' && /^\d+$/.test(limit) ? Number(limit) : limit
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error('Invalid limit: it must be a non-negative integer')
+  }
+  return value || defaultLimit
+}
+
+/**
  * Validate and escape a limit value
  */
 export function escapeLimit(limit: number | string): number {

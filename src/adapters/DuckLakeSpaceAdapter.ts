@@ -7,6 +7,7 @@ import { DuckDBService } from '../duckdb/service.js'
 import { DuckLakeService, DuckLakeCatalog, DuckLakeOptions } from '../service/ducklake.js'
 import { SpaceContext } from '../context/SpaceContext.js'
 import { logger } from '../utils/logger.js'
+import { escapeIdentifier, escapeString, escapeTablePath } from '../utils/sql-escape.js'
 
 /**
  * Adapter that connects Space Context with DuckLake features
@@ -130,8 +131,8 @@ export class DuckLakeSpaceAdapter {
 
     const result = await this.duckdb.executeQuery(`
       SELECT version, timestamp, operation
-      FROM ${catalogName}._delta_log
-      WHERE table_name = '${qualifiedTableName}'
+      FROM ${escapeIdentifier(catalogName)}._delta_log
+      WHERE table_name = ${escapeString(qualifiedTableName)}
       ORDER BY version DESC
       LIMIT 100
     `)
@@ -160,8 +161,8 @@ export class DuckLakeSpaceAdapter {
 
     // Create table from Parquet file
     await this.duckdb.executeQuery(`
-      CREATE TABLE IF NOT EXISTS ${qualifiedTableName} AS
-      SELECT * FROM read_parquet('${sourceParquetPath}')
+      CREATE TABLE IF NOT EXISTS ${escapeTablePath(qualifiedTableName)} AS
+      SELECT * FROM read_parquet(${escapeString(sourceParquetPath)})
     `)
 
     // Add initial delta log entry
@@ -200,33 +201,11 @@ export class DuckLakeSpaceAdapter {
     const sourceQualified = space.qualifyTableName(sourceTalbleName)
     const targetQualified = space.qualifyTableName(targetTableName)
 
-    // Get data at specific version
-    const data = await catalog.timeTravel(sourceQualified, version)
-
-    // Create new table with that data
-    if (data.length > 0) {
-      // Create table with same schema as source
-      await this.duckdb.executeQuery(`
-        CREATE TABLE ${targetQualified} AS
-        SELECT * FROM ${sourceQualified}
-        WHERE 1=0
-      `)
-
-      // Insert versioned data
-      const columns = Object.keys(data[0]).join(', ')
-      const values = data
-        .map(
-          (row) =>
-            `(${Object.values(row)
-              .map((v) => (typeof v === 'string' ? `'${v}'` : v))
-              .join(', ')})`
-        )
-        .join(', ')
-
-      await this.duckdb.executeQuery(`
-        INSERT INTO ${targetQualified} (${columns})
-        VALUES ${values}
-      `)
+    const source = await catalog.snapshotSource(sourceQualified, version)
+    if (source) {
+      await this.duckdb.executeQuery(
+        `CREATE TABLE ${escapeTablePath(targetQualified)} AS SELECT * FROM ${source}`
+      )
     }
 
     logger.debug(`Cloned ${sourceQualified} at version ${version} to ${targetQualified}`)
