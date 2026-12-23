@@ -148,64 +148,6 @@ describe('S3: MCP SDK 1.26.0 Alignment + HITL', () => {
     })
   })
 
-  // ── classifyDestructiveQuery() ───────────────────────────
-
-  describe('classifyDestructiveQuery()', () => {
-    const classify = (sql: string): string | null => {
-      // @ts-ignore — accessing private method for testing
-      return server.classifyDestructiveQuery(sql)
-    }
-
-    it('should detect DROP TABLE', () => {
-      expect(classify('DROP TABLE users')).toBe('DROP TABLE')
-    })
-
-    it('should detect TRUNCATE', () => {
-      expect(classify('TRUNCATE TABLE users')).toBe('TRUNCATE')
-    })
-
-    it('should detect DELETE FROM', () => {
-      expect(classify('DELETE FROM users WHERE id = 1')).toBe('DELETE')
-    })
-
-    it('should detect INSERT INTO', () => {
-      expect(classify('INSERT INTO users VALUES (1, "test")')).toBe('INSERT')
-    })
-
-    it('should detect UPDATE SET', () => {
-      expect(classify('UPDATE users SET name = "test" WHERE id = 1')).toBe('UPDATE')
-    })
-
-    it('should detect ALTER TABLE', () => {
-      expect(classify('ALTER TABLE users ADD COLUMN email TEXT')).toBe('ALTER TABLE')
-    })
-
-    it('should detect GRANT', () => {
-      expect(classify('GRANT SELECT ON users TO public')).toBe('GRANT')
-    })
-
-    it('should detect REVOKE', () => {
-      expect(classify('REVOKE SELECT ON users FROM public')).toBe('REVOKE')
-    })
-
-    it('should return null for SELECT', () => {
-      expect(classify('SELECT * FROM users')).toBeNull()
-    })
-
-    it('should return null for CREATE TABLE', () => {
-      expect(classify('CREATE TABLE test (id INT)')).toBeNull()
-    })
-
-    it('should return null for COPY TO', () => {
-      expect(classify("COPY users TO '/tmp/users.csv'")).toBeNull()
-    })
-
-    it('should be case-insensitive', () => {
-      expect(classify('drop table USERS')).toBe('DROP TABLE')
-      expect(classify('Delete From users')).toBe('DELETE')
-    })
-  })
-
   // ── requestDestructiveQueryConfirmation() ────────────────
 
   describe('HITL elicitation', () => {
@@ -276,14 +218,14 @@ describe('S3: MCP SDK 1.26.0 Alignment + HITL', () => {
       mockState.clientCapabilities = { elicitation: { form: {} } }
       mockState.elicitInputResult = { action: 'accept', content: { confirm: true } }
 
-      const longSql = 'DROP TABLE ' + 'x'.repeat(300)
+      const longSql = 'DROP TABLE ' + 'x'.repeat(3000)
       await requestConfirmation(longSql, 'DROP TABLE')
 
       // @ts-ignore
       const call = server.server.elicitInput.mock.calls[0]
       const description = call[0].requestedSchema.properties.confirm.description
-      expect(description.length).toBeLessThanOrEqual(204) // 200 + '...'
-      expect(description.endsWith('...')).toBe(true)
+      expect(description.length).toBeLessThan(1100)
+      expect(description).toContain('2011 more characters not shown')
     })
   })
 

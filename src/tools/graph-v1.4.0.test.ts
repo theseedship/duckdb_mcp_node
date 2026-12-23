@@ -118,6 +118,23 @@ describe('v1.4.0: GraphError', () => {
       expect((caught as GraphError).code).toBe('INVALID_FILTER')
     })
 
+    it.each(['true; DROP TABLE n', 'true) OR (true', "id = 'x"])(
+      'throws GraphError(INVALID_FILTER) when the filter is not one expression: %s',
+      async (filter) => {
+        const config = {
+          node_table: 'n',
+          edge_table: 'e',
+          node_id_column: 'id',
+          source_column: 'src',
+          target_column: 'dst',
+          filter,
+        }
+        await expect(validateGraphTables(duckdb, config)).rejects.toMatchObject({
+          code: 'INVALID_FILTER',
+        })
+      }
+    )
+
     it('throws GraphError(INFRA) when the table itself does not exist', async () => {
       let caught: unknown
       try {
