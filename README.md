@@ -646,7 +646,7 @@ src/
 | `MCP_BLOCKED_SERVERS`       | private ranges   | Servers that are always refused; replaces the default list                       |
 | `MCP_STDIO_ENV_ALLOWLIST`   | _(empty)_        | Environment variables passed to attached stdio servers                           |
 | `MCP_MAX_QUERY_SIZE`        | `1000000`        | Max SQL query size (chars)                                                       |
-| `MCP_CACHE_DIR`             | `/tmp/mcp-cache` | VFS cache directory                                                              |
+| `MCP_CACHE_DIR`             | system temp dir  | VFS cache directory. Replaced by a private one if other accounts can write to it |
 | `MCP_CACHE_TTL`             | `300000`         | VFS cache TTL (ms)                                                               |
 | `ENABLE_DUCKPGQ`            | `false`          | Enable DuckPGQ extension                                                         |
 | `ENABLE_ONAGER`             | `false`          | Enable Onager graph analytics (opt-in, alpha; needs `ALLOW_UNSIGNED_EXTENSIONS`) |

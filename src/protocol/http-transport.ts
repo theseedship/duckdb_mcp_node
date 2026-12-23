@@ -2,6 +2,7 @@ import axios, { AxiosInstance } from 'axios'
 import { Transport } from './transport.js'
 import { MCPMessage } from './types.js'
 import { MessageFormatter } from './messages.js'
+import { MAX_MESSAGE_BYTES } from './reconnecting-transport.js'
 import { logger } from '../utils/logger.js'
 
 /**
@@ -36,6 +37,9 @@ export class HTTPTransport extends Transport {
         ...headers,
       },
       timeout: 30000, // 30 second timeout
+      // A redirect could lead to a server that the allowlist refuses, with our headers.
+      maxRedirects: 0,
+      maxContentLength: MAX_MESSAGE_BYTES,
     })
   }
 
@@ -79,11 +83,11 @@ export class HTTPTransport extends Transport {
         this.startPolling()
       }
 
-      logger.info(`✅ Connected to HTTP MCP server at ${this.url}`)
+      logger.info(`✅ Connected to HTTP MCP server at ${this.url.split('?')[0]}`)
     } catch (error) {
       this.connected = false
       // Emit error event for EventEmitter interface
-      this.emit('error', error)
+      this.reportError(error)
       throw new Error(`Failed to connect to HTTP server: ${error}`)
     }
   }
@@ -135,10 +139,10 @@ export class HTTPTransport extends Transport {
     } catch (error) {
       if (axios.isAxiosError(error)) {
         // Emit error event for EventEmitter interface
-        this.emit('error', error)
+        this.reportError(error)
         throw new Error(`HTTP send failed: ${error.message}`)
       }
-      this.emit('error', error)
+      this.reportError(error)
       throw error
     }
   }

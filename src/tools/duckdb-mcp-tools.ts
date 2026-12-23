@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { getDuckDBMcpNativeService } from '../service/DuckDBMcpNativeService.js'
 import { isServerAllowed, loadAuthConfig } from '../server/server-auth.config.js'
+import { redactServerUrl } from '../client/server-url.js'
 
 /**
  * MCP Server Tool - Start an MCP server to expose DuckDB tables
@@ -58,7 +59,7 @@ export async function mcpAttach(params: z.infer<typeof mcpAttachSchema>) {
   return {
     status: 'attached',
     alias: validated.alias,
-    url: validated.url,
+    url: redactServerUrl(validated.url),
     resourceCount: resources.length,
     resources: resources.slice(0, 10), // Return first 10 resources
   }

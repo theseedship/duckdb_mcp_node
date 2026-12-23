@@ -136,8 +136,8 @@ export class ConnectionReset {
   async killPortProcesses(ports: number[]): Promise<void> {
     for (const port of ports) {
       try {
-        // Get process using the port
-        const pid = execSync(`lsof -ti :${port} 2>/dev/null || true`, {
+        // Get the process listening on the port, not the clients connected to it
+        const pid = execSync(`lsof -ti tcp:${Number(port)} -sTCP:LISTEN 2>/dev/null || true`, {
           encoding: 'utf-8',
         }).trim()
 
@@ -205,13 +205,13 @@ export async function resetAllConnections(): Promise<void> {
 }
 
 /**
- * Emergency reset - kills everything forcefully
+ * Emergency reset - forgets every connection without closing it
+ *
+ * @param ports Ports whose listening process must be killed, whoever started it.
+ *   None by default.
  */
-export async function emergencyReset(): Promise<void> {
+export async function emergencyReset(ports: number[] = []): Promise<void> {
   const reset = getConnectionReset()
-
-  // Common MCP ports
-  const ports = [6277, 3001, 8080, 8081, 9999]
 
   logger.info('🚨 Emergency Connection Reset')
 

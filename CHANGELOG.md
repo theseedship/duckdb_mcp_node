@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.7.8] (unreleased)
+
+### Security
+
+- **Content sent by an attached server (high)** could be taken for the name of a local file, which was then read and deleted.
+- **A WebSocket or TCP server (high)** could stop or block the whole process.
+- HTTP redirects are no longer followed; the cache folder must be private; values in server URLs are hidden in logs and results.
+
+### Fixed
+
+- TCP: accented characters split between two packets. WebSocket and TCP: no reconnection after a detach. Connection pool: retries work.
+
+**Upgrade notes**: see [docs/CHANGELOG.md](docs/CHANGELOG.md).
+
 ## [1.7.7] (2026-12-23)
 
 Contains the security fixes of 1.7.6. See [docs/CHANGELOG.md](docs/CHANGELOG.md) for the upgrade notes.
