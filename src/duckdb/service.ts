@@ -51,6 +51,14 @@ export interface DuckDBServiceConfig extends DuckDBConfig {
   }
 }
 
+/** Text stored by createTableFromJSON for one value, or null for SQL NULL. */
+function jsonValueToText(value: unknown): string | null {
+  if (value === null || value === undefined) return null
+  if (value instanceof Date) return value.toJSON()
+  if (typeof value === 'object') return JSON.stringify(value)
+  return String(value)
+}
+
 /**
  * DuckDB service for executing queries and managing connections
  */
@@ -859,10 +867,10 @@ export class DuckDBService {
   }
 
   /**
-   * Create a table from JSON data
+   * Create a table from JSON data. Every column is VARCHAR; arrays and objects are
+   * stored as JSON text. Columns come from the first row.
    */
   async createTableFromJSON(tableName: string, jsonData: any[]): Promise<void> {
-    // DuckDB requires JSON data to be passed as VALUES, not read_json_auto which expects a file
     if (jsonData.length === 0) {
       throw new Error('Cannot create table from empty JSON array')
     }
@@ -874,22 +882,27 @@ export class DuckDBService {
     // Create the table
     await this.executeQuery(`CREATE OR REPLACE TABLE ${escapeIdentifier(tableName)} (${columns})`)
 
-    // Insert data
-    for (const row of jsonData) {
-      const values = keys
-        .map((key) => {
-          const value = row[key]
-          if (value === null || value === undefined) {
-            return 'NULL'
-          }
-          if (typeof value === 'string') {
-            return escapeString(value)
-          }
-          return String(value)
-        })
-        .join(', ')
-
-      await this.executeQuery(`INSERT INTO ${escapeIdentifier(tableName)} VALUES (${values})`)
+    // Values are appended as data, never as SQL text. Without a schema the appender
+    // targets "main", not the schema where the table was just created.
+    const [current] = await this.executeQuery<{ catalog: string; schema: string }>(
+      'SELECT current_database() AS catalog, current_schema() AS schema'
+    )
+    const appender = await this.ensureReady().createAppender(
+      tableName,
+      current.schema,
+      current.catalog
+    )
+    try {
+      for (const row of jsonData) {
+        for (const key of keys) {
+          const value = jsonValueToText(row[key])
+          if (value === null) appender.appendNull()
+          else appender.appendVarchar(value)
+        }
+        appender.endRow()
+      }
+    } finally {
+      appender.closeSync()
     }
   }
 
