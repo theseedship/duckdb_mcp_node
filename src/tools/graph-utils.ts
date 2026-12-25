@@ -33,7 +33,7 @@ export function tempTablePrefix(): string {
  * WHERE clause for the caller's filter, or an empty string. The filter stays a
  * SQL expression, but it cannot end the statement or leave its parentheses.
  */
-function filterClause(config: GraphInputBase): string {
+export function filterClause(config: GraphInputBase): string {
   if (!config.filter) return ''
   try {
     return ` WHERE ${toWhereExpression(config.filter)}`
