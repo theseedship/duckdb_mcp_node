@@ -148,7 +148,7 @@ describe('S2: Graph Algorithm Tools', () => {
       const result = await handleCommunityDetect(baseArgs, duckdb)
 
       expect(result.success).toBe(true)
-      expect(result.algorithm).toBe('label_propagation')
+      expect(result.algorithm).toBe('louvain')
       expect(result.num_communities).toBeGreaterThan(0)
       expect(result.node_assignments.length).toBe(6)
 

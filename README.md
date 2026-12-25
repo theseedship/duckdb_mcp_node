@@ -177,7 +177,7 @@ npm test              # Run tests
 | ------------------------ | -------------------------------------------------------------- |
 | `graph.pagerank`         | PageRank centrality with configurable damping/iterations       |
 | `graph.eigenvector`      | Eigenvector centrality via power iteration                     |
-| `graph.community_detect` | Label propagation community detection                          |
+| `graph.community_detect` | Louvain community detection                                    |
 | `graph.modularity`       | Modularity score Q for community quality                       |
 | `graph.weighted_path`    | Weighted paths: strongest, cheapest, or combined               |
 | `graph.temporal_filter`  | Filter graph by time period, return stats                      |

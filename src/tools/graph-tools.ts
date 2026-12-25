@@ -95,15 +95,16 @@ export const graphToolDefinitions = [
   },
   {
     name: 'graph.community_detect',
-    description: 'Detect communities using label propagation algorithm',
+    description:
+      'Detect communities: groups of nodes more linked together than by chance (Louvain)',
     inputSchema: {
       type: 'object',
       properties: {
         ...graphInputProperties,
         max_iterations: {
           type: 'number',
-          description: 'Maximum iterations (default: 15)',
-          default: 15,
+          description: 'Maximum passes over the nodes (default: 100)',
+          default: 100,
         },
         directed: {
           type: 'boolean',
@@ -128,8 +129,8 @@ export const graphToolDefinitions = [
         },
         max_iterations: {
           type: 'number',
-          description: 'Max iterations for auto community detection (default: 15)',
-          default: 15,
+          description: 'Max passes for auto community detection (default: 100)',
+          default: 100,
         },
       },
       required: graphRequired,

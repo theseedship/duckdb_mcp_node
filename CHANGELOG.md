@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.0.0-next.7] (unreleased) — pre-release
+
+Correct results for three graph tools. Users who read communities, modularity or weighted paths should upgrade.
+
+- **`graph.community_detect` returned connected components, not communities.** Two dense groups joined by one relation came back as one. It now uses Louvain, and `algorithm` is `'louvain'`.
+- **`graph.modularity` was wrong**, and divided by the relations of the whole table even with a `filter`. It now follows the definition.
+- **`graph.weighted_path`:** `cheapest` missed targets a few relations away, `combined` could go round in circles, and a call without `weight_column` failed.
+- **Names with an apostrophe** failed in paths and modularity; names with a comma split a path in two.
+
 ## [2.0.0-next.6] (2026-12-23) — pre-release (`npm i @seed-ship/duckdb-mcp-native@next`)
 
 Correct `LEFT JOIN` results and a completed security review of the DuckDB 2.x line. Users of earlier 2.0.0 pre-releases should upgrade.

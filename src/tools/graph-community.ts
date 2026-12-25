@@ -1,25 +1,180 @@
 /**
- * F2: Community detection — Label Propagation and Modularity
+ * F2: Community detection (Louvain) and modularity
  *
- * Uses iterative SQL with temp tables (no recursive CTEs — segfault risk).
- * Validated patterns from tests/fierce-f2f5.ts.
+ * DuckDB filters, joins and merges the relations; the grouping itself runs in
+ * memory on the merged list, so results do not depend on the host's SQL loop.
  */
 
-import { CommunityDetectInputSchema, ModularityInputSchema } from '../types/graph-schemas.js'
+import {
+  CommunityDetectInputSchema,
+  ModularityInputSchema,
+  type GraphInputBase,
+} from '../types/graph-schemas.js'
 import type { CommunityDetectResult, ModularityResult } from '../types/graph-types.js'
 import { openComputeSession, type ComputeSession, type DuckDBLike } from '../compute-session.js'
 import {
   validateGraphTables,
   tempTablePrefix,
   getColumnRefs,
+  filterClause,
   dropTempTable,
 } from './graph-utils.js'
+import { escapeIdentifier } from '../utils/sql-escape.js'
 import { logger } from '../utils/logger.js'
 import { GraphError } from '../errors/graph-errors.js'
 
+/** `count` parallel relations from node `src` to node `dst` (positions in the node list). */
+interface Edge {
+  src: number
+  dst: number
+  count: number
+}
+
+interface LoadedGraph {
+  /** One entry per distinct node id, in id order. */
+  nodes: Array<{ node_id: string | number; community: unknown }>
+  edges: Edge[]
+  /** Relations inside the filter whose two ends are known nodes. */
+  total: number
+}
+
+async function loadGraph(
+  session: ComputeSession,
+  input: GraphInputBase,
+  communityColumn?: string
+): Promise<LoadedGraph> {
+  const { nodeTable, nodeIdCol, sourceCol, targetCol, edgeSub } = getColumnRefs(input)
+  const community = communityColumn ? `MIN(${escapeIdentifier(communityColumn)})` : 'NULL'
+  const nodeList = `${tempTablePrefix()}_nodes`
+  try {
+    await session.exec(
+      `CREATE TEMP TABLE ${nodeList} AS
+       SELECT node_id, community, ROW_NUMBER() OVER (ORDER BY node_id) - 1 AS idx
+       FROM (SELECT ${nodeIdCol} AS node_id, ${community} AS community
+             FROM ${nodeTable}${filterClause(input)} GROUP BY ${nodeIdCol})
+       WHERE node_id IS NOT NULL`
+    )
+    const nodes = await session.exec(`SELECT node_id, community FROM ${nodeList} ORDER BY idx`)
+    const rows = await session.exec(
+      `SELECT s.idx AS src, t.idx AS dst, COUNT(*) AS cnt
+       FROM ${edgeSub} e
+       JOIN ${nodeList} s ON e.${sourceCol} = s.node_id
+       JOIN ${nodeList} t ON e.${targetCol} = t.node_id
+       GROUP BY s.idx, t.idx
+       ORDER BY s.idx, t.idx`
+    )
+    const edges = rows.map((r) => ({
+      src: Number(r.src),
+      dst: Number(r.dst),
+      count: Number(r.cnt),
+    }))
+    return { nodes, edges, total: edges.reduce((sum, e) => sum + e.count, 0) }
+  } finally {
+    await dropTempTable(session, nodeList)
+  }
+}
+
+/** A pass that raises modularity by less than this ends the level. */
+const MIN_GAIN = 1e-3
+
 /**
- * graph.community_detect — Label propagation
- * Each node adopts the most common label among its neighbors.
+ * Louvain: move each node to the neighbouring community that raises modularity
+ * the most, merge every community into one node, start again until nothing moves.
+ * Nodes are visited in id order, so the same graph always gives the same groups.
+ * Like every method based on modularity, it may join small groups in a large graph.
+ *
+ * With Q = SUM_c [ inside(c)/m - out(c)*in(c)/m² ], an undirected relation
+ * counts half on each side; the same formula then covers both kinds of graph.
+ */
+function louvain(
+  graph: LoadedGraph,
+  maxPasses: number,
+  directed: boolean
+): { labels: number[]; passes: number; converged: boolean } {
+  let labels = graph.nodes.map((_, i) => i)
+  let edges = graph.edges
+  let size = labels.length
+  let passes = 0
+
+  for (;;) {
+    const out = new Float64Array(size)
+    const into = new Float64Array(size)
+    const neighbours = Array.from({ length: size }, () => new Map<number, number>())
+    for (const { src, dst, count } of edges) {
+      const half = directed ? 0 : count / 2
+      out[src] += count - half
+      into[src] += half
+      out[dst] += half
+      into[dst] += count - half
+      if (src !== dst) {
+        neighbours[src].set(dst, (neighbours[src].get(dst) ?? 0) + count)
+        neighbours[dst].set(src, (neighbours[dst].get(src) ?? 0) + count)
+      }
+    }
+
+    const community = Array.from({ length: size }, (_, i) => i)
+    const outOf = out.slice()
+    const intoOf = into.slice()
+    let moved = false
+    let settled = size === 0
+    while (!settled && passes < maxPasses) {
+      passes++
+      let gained = 0
+      for (let node = 0; node < size; node++) {
+        const own = community[node]
+        outOf[own] -= out[node]
+        intoOf[own] -= into[node]
+        const links = new Map([[own, 0]])
+        for (const [other, count] of neighbours[node]) {
+          links.set(community[other], (links.get(community[other]) ?? 0) + count)
+        }
+        let best = own
+        let bestGain = -Infinity
+        let ownGain = 0
+        for (const [candidate, count] of links) {
+          const expected = out[node] * intoOf[candidate] + into[node] * outOf[candidate]
+          const gain = count - expected / graph.total
+          // The node's own community comes first: a tie never moves it.
+          if (candidate === own) ownGain = gain
+          if (gain > bestGain + 1e-9) {
+            best = candidate
+            bestGain = gain
+          }
+        }
+        outOf[best] += out[node]
+        intoOf[best] += into[node]
+        if (best !== own) {
+          community[node] = best
+          gained += bestGain - ownGain
+          moved = true
+        }
+      }
+      settled = gained < MIN_GAIN * graph.total
+    }
+
+    // Merge each community into one node for the next level.
+    const renumbered = new Map<number, number>()
+    for (const c of community) if (!renumbered.has(c)) renumbered.set(c, renumbered.size)
+    const next = community.map((c) => renumbered.get(c) ?? 0)
+    labels = labels.map((label) => next[label])
+    if (!settled || !moved) return { labels, passes, converged: settled }
+
+    const merged = new Map<number, Edge>()
+    size = renumbered.size
+    for (const { src, dst, count } of edges) {
+      const key = next[src] * size + next[dst]
+      const edge = merged.get(key)
+      if (edge) edge.count += count
+      else merged.set(key, { src: next[src], dst: next[dst], count })
+    }
+    edges = [...merged.values()]
+  }
+}
+
+/**
+ * graph.community_detect — Louvain
+ * Groups of nodes that are more linked together than chance would explain.
+ * Each community is named after its smallest node id.
  */
 export async function handleCommunityDetect(
   args: unknown,
@@ -30,8 +185,6 @@ export async function handleCommunityDetect(
   const input = CommunityDetectInputSchema.parse(args)
   const t0 = Date.now()
   const { distinctNodeCount, nodeCount, edgeCount } = await validateGraphTables(session, input)
-  const { nodeIdCol, sourceCol, targetCol, edgeSub, nodeSub } = getColumnRefs(input)
-  const prefix = tempTablePrefix()
   logger.debug('graph.community_detect: start', {
     nodes: nodeCount,
     edges: edgeCount,
@@ -41,142 +194,61 @@ export async function handleCommunityDetect(
     has_filter: Boolean(input.filter),
   })
   if (distinctNodeCount < nodeCount) {
-    logger.warn('graph.community: node table has duplicate node_ids — using DISTINCT subquery', {
+    logger.warn('graph.community: node table has duplicate node_ids — each one counts once', {
       nodeCount,
       distinctNodeCount,
       duplicates: nodeCount - distinctNodeCount,
     })
   }
 
-  if (distinctNodeCount === 0) {
-    logger.debug('graph.community_detect: done (empty graph)', {
-      duration_ms: Date.now() - t0,
-    })
-    return {
-      success: true,
-      algorithm: 'label_propagation',
-      communities: [],
-      node_assignments: [],
-      num_communities: 0,
-      iterations_used: 0,
-      converged: true,
-    }
-  }
-
-  const compTable = `${prefix}_comp`
-  const compNextTable = `${prefix}_comp_next`
-
   try {
-    // Initialize: each node labeled with its own ID (DEDUP)
-    await session.exec(
-      `CREATE TEMP TABLE ${compTable} AS
-       SELECT ${nodeIdCol} AS node_id, ${nodeIdCol} AS cid
-       FROM ${nodeSub}`
+    const graph = await loadGraph(session, input)
+    const { labels, passes, converged } = louvain(graph, input.max_iterations, input.directed)
+
+    // Nodes are in id order: the first member met is the smallest one.
+    const groups = new Map<number, (string | number)[]>()
+    graph.nodes.forEach(({ node_id }, i) => {
+      const members = groups.get(labels[i])
+      if (members) members.push(node_id)
+      else groups.set(labels[i], [node_id])
+    })
+    const communities = [...groups.values()].map((members) => ({
+      community_id: members[0],
+      size: members.length,
+      members,
+    }))
+    const node_assignments = communities.flatMap(({ community_id, members }) =>
+      members.map((node_id) => ({ node_id, community_id }))
     )
-
-    let converged = false
-    let iterationsUsed = 0
-
-    for (let i = 0; i < input.max_iterations; i++) {
-      iterationsUsed = i + 1
-
-      if (input.directed) {
-        // Directed: only follow edge direction
-        await session.exec(
-          `CREATE TEMP TABLE ${compNextTable} AS
-           SELECT v.node_id,
-             LEAST(c.cid,
-               COALESCE((SELECT MIN(c2.cid) FROM ${edgeSub} d
-                          JOIN ${compTable} c2 ON d.${sourceCol} = c2.node_id
-                          WHERE d.${targetCol} = v.node_id), c.cid)
-             ) AS cid
-           FROM ${compTable} c
-           JOIN ${nodeSub} nv ON c.node_id = nv.${nodeIdCol}
-           CROSS JOIN (SELECT node_id FROM ${compTable}) v(node_id)
-           WHERE c.node_id = v.node_id`
-        )
-      } else {
-        // Undirected: propagate in both directions
-        await session.exec(
-          `CREATE TEMP TABLE ${compNextTable} AS
-           SELECT c.node_id,
-             LEAST(c.cid,
-               COALESCE((SELECT MIN(c2.cid) FROM ${edgeSub} d
-                          JOIN ${compTable} c2 ON d.${sourceCol} = c2.node_id
-                          WHERE d.${targetCol} = c.node_id), c.cid),
-               COALESCE((SELECT MIN(c2.cid) FROM ${edgeSub} d
-                          JOIN ${compTable} c2 ON d.${targetCol} = c2.node_id
-                          WHERE d.${sourceCol} = c.node_id), c.cid)
-             ) AS cid
-           FROM ${compTable} c`
-        )
-      }
-
-      // Convergence check
-      const changes = await session.exec(
-        `SELECT COUNT(*) AS cnt FROM ${compTable} o
-         JOIN ${compNextTable} n ON o.node_id = n.node_id
-         WHERE o.cid != n.cid`
-      )
-
-      await dropTempTable(session, compTable)
-      await session.exec(`ALTER TABLE ${compNextTable} RENAME TO ${compTable}`)
-
-      if (Number(changes[0]?.cnt ?? 0) === 0) {
-        converged = true
-        break
-      }
-    }
-
-    // Gather results
-    const assignments = await session.exec(
-      `SELECT node_id, cid AS community_id FROM ${compTable} ORDER BY cid, node_id`
-    )
-
-    const communityGroups = await session.exec(
-      `SELECT cid AS community_id, COUNT(*) AS size,
-              LIST(node_id ORDER BY node_id) AS members
-       FROM ${compTable}
-       GROUP BY cid
-       ORDER BY size DESC`
-    )
+    communities.sort((a, b) => b.size - a.size)
 
     logger.debug('graph.community_detect: done', {
-      num_communities: communityGroups.length,
-      iterations_used: iterationsUsed,
+      num_communities: communities.length,
+      iterations_used: passes,
       converged,
       duration_ms: Date.now() - t0,
     })
 
     return {
       success: true,
-      algorithm: 'label_propagation',
-      communities: communityGroups.map((c: any) => ({
-        community_id: c.community_id,
-        size: Number(c.size),
-        members: Array.isArray(c.members) ? c.members : [],
-      })),
-      node_assignments: assignments.map((a: any) => ({
-        node_id: a.node_id,
-        community_id: a.community_id,
-      })),
-      num_communities: communityGroups.length,
-      iterations_used: iterationsUsed,
+      algorithm: 'louvain',
+      communities,
+      node_assignments,
+      num_communities: communities.length,
+      iterations_used: passes,
       converged,
     }
   } catch (error) {
     logger.error('graph.community_detect failed', { duration_ms: Date.now() - t0, error })
     throw GraphError.fromUnknown(error)
-  } finally {
-    await dropTempTable(session, compTable)
-    await dropTempTable(session, compNextTable)
   }
 }
 
 /**
- * graph.modularity — Compute modularity score Q
- * Q = (1/2m) * SUM[(A_ij - k_i*k_j/2m) * delta(c_i, c_j)]
- * If no community_column is given, runs community_detect first.
+ * graph.modularity — Modularity score Q of an undirected grouping
+ * Q = SUM_c [ L_c/m - (K_c/2m)² ]: L_c relations inside community c, K_c the
+ * degrees of its nodes, m all relations inside the filter.
+ * If no community_column is given, scores the groups of community_detect.
  */
 export async function handleModularity(
   args: unknown,
@@ -187,8 +259,6 @@ export async function handleModularity(
   const input = ModularityInputSchema.parse(args)
   const t0 = Date.now()
   const { edgeCount, nodeCount, distinctNodeCount } = await validateGraphTables(session, input)
-  const { edgeSub, sourceCol, targetCol } = getColumnRefs(input)
-  const prefix = tempTablePrefix()
   logger.debug('graph.modularity: start', {
     nodes: nodeCount,
     edges: edgeCount,
@@ -197,109 +267,29 @@ export async function handleModularity(
     max_iterations: input.max_iterations,
   })
 
-  if (edgeCount === 0) {
-    logger.debug('graph.modularity: done (no edges)', { duration_ms: Date.now() - t0 })
-    return {
-      success: true,
-      algorithm: 'modularity',
-      modularity: 0,
-      num_communities: 0,
-      total_edges: 0,
-    }
-  }
-
-  const commTable = `${prefix}_mod_comm`
-  const communityColumn = input.community_column
-  let createdCommTable = false
-
   try {
-    // If no community column, detect communities first
-    if (!communityColumn) {
-      const detectResult = await handleCommunityDetect(
-        { ...input, max_iterations: input.max_iterations },
-        session
-      )
-      // Create temp table with assignments
-      await session.exec(`CREATE TEMP TABLE ${commTable} (node_id VARCHAR, community_id VARCHAR)`)
-      for (const a of detectResult.node_assignments) {
-        await session.exec(`INSERT INTO ${commTable} VALUES ('${a.node_id}', '${a.community_id}')`)
-      }
-      createdCommTable = true
+    const graph = await loadGraph(session, input, input.community_column)
+    const labels: Array<number | string> = input.community_column
+      ? // A node without community stands alone.
+        graph.nodes.map(({ community }, i) => (community == null ? i : `c:${String(community)}`))
+      : louvain(graph, input.max_iterations, false).labels
+
+    const m = graph.total
+    const inside = new Map<number | string, number>()
+    const degree = new Map<number | string, number>()
+    const add = (map: typeof inside, key: number | string, count: number) =>
+      map.set(key, (map.get(key) ?? 0) + count)
+    for (const { src, dst, count } of graph.edges) {
+      add(degree, labels[src], count)
+      add(degree, labels[dst], count)
+      if (labels[src] === labels[dst]) add(inside, labels[src], count)
     }
-
-    // Compute modularity
-    // m = total edges (undirected: count each once)
-    const m = edgeCount
-    const twoM = 2 * m
-
-    let modQuery: string
-    if (createdCommTable) {
-      // Use temp community table
-      modQuery = `
-        WITH degrees AS (
-          SELECT node_id, SUM(deg) AS k FROM (
-            SELECT ${sourceCol} AS node_id, COUNT(*) AS deg FROM ${edgeSub} GROUP BY ${sourceCol}
-            UNION ALL
-            SELECT ${targetCol} AS node_id, COUNT(*) AS deg FROM ${edgeSub} GROUP BY ${targetCol}
-          ) GROUP BY node_id
-        ),
-        edge_comm AS (
-          SELECT e.${sourceCol} AS src, e.${targetCol} AS tgt,
-                 cs.community_id AS c_src, ct.community_id AS c_tgt,
-                 ds.k AS k_src, dt.k AS k_tgt
-          FROM ${edgeSub} e
-          JOIN ${commTable} cs ON e.${sourceCol} = cs.node_id
-          JOIN ${commTable} ct ON e.${targetCol} = ct.node_id
-          JOIN degrees ds ON e.${sourceCol} = ds.node_id
-          JOIN degrees dt ON e.${targetCol} = dt.node_id
-        )
-        SELECT SUM(
-          CASE WHEN c_src = c_tgt
-            THEN 1.0 - (CAST(k_src AS DOUBLE) * k_tgt / ${twoM})
-            ELSE 0.0 - (CAST(k_src AS DOUBLE) * k_tgt / ${twoM})
-          END
-        ) / ${twoM} AS Q,
-        COUNT(DISTINCT c_src) AS num_comm
-        FROM edge_comm`
-    } else {
-      // Use existing community column on the node table
-      const { nodeTable, nodeIdCol } = getColumnRefs(input)
-      const commCol = communityColumn!
-      modQuery = `
-        WITH degrees AS (
-          SELECT node_id, SUM(deg) AS k FROM (
-            SELECT ${sourceCol} AS node_id, COUNT(*) AS deg FROM ${edgeSub} GROUP BY ${sourceCol}
-            UNION ALL
-            SELECT ${targetCol} AS node_id, COUNT(*) AS deg FROM ${edgeSub} GROUP BY ${targetCol}
-          ) GROUP BY node_id
-        ),
-        edge_comm AS (
-          SELECT e.${sourceCol} AS src, e.${targetCol} AS tgt,
-                 ns."${commCol}" AS c_src, nt."${commCol}" AS c_tgt,
-                 ds.k AS k_src, dt.k AS k_tgt
-          FROM ${edgeSub} e
-          JOIN ${nodeTable} ns ON e.${sourceCol} = ns.${nodeIdCol}
-          JOIN ${nodeTable} nt ON e.${targetCol} = nt.${nodeIdCol}
-          JOIN degrees ds ON e.${sourceCol} = ds.node_id
-          JOIN degrees dt ON e.${targetCol} = dt.node_id
-        )
-        SELECT SUM(
-          CASE WHEN c_src = c_tgt
-            THEN 1.0 - (CAST(k_src AS DOUBLE) * k_tgt / ${twoM})
-            ELSE 0.0 - (CAST(k_src AS DOUBLE) * k_tgt / ${twoM})
-          END
-        ) / ${twoM} AS Q,
-        COUNT(DISTINCT c_src) AS num_comm
-        FROM edge_comm`
-    }
-
-    const result = await session.exec(modQuery)
-    const Q = Number(result[0]?.Q ?? 0)
-    const numComm = Number(result[0]?.num_comm ?? 0)
+    let Q = 0
+    for (const [label, k] of degree) Q += (inside.get(label) ?? 0) / m - (k / (2 * m)) ** 2
 
     logger.debug('graph.modularity: done', {
       modularity: Q,
-      num_communities: numComm,
+      num_communities: degree.size,
       total_edges: m,
       duration_ms: Date.now() - t0,
     })
@@ -308,15 +298,11 @@ export async function handleModularity(
       success: true,
       algorithm: 'modularity',
       modularity: Q,
-      num_communities: numComm,
+      num_communities: degree.size,
       total_edges: m,
     }
   } catch (error) {
     logger.error('graph.modularity failed', { duration_ms: Date.now() - t0, error })
     throw GraphError.fromUnknown(error)
-  } finally {
-    if (createdCommTable) {
-      await dropTempTable(session, commTable)
-    }
   }
 }

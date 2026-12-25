@@ -46,7 +46,7 @@ export interface CommunityInfo {
 
 export interface CommunityDetectResult {
   success: boolean
-  algorithm: 'label_propagation'
+  algorithm: 'louvain'
   communities: CommunityInfo[]
   node_assignments: CommunityNode[]
   num_communities: number

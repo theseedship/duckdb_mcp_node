@@ -39,7 +39,7 @@ export type EigenvectorInput = z.infer<typeof EigenvectorInputSchema>
 // ── F2: Community ────────────────────────────────────────────
 
 export const CommunityDetectInputSchema = GraphInputBaseSchema.extend({
-  max_iterations: z.number().int().min(1).max(100).default(15),
+  max_iterations: z.number().int().min(1).max(100).default(100),
   directed: z.boolean().default(false),
 })
 
@@ -47,7 +47,7 @@ export type CommunityDetectInput = z.infer<typeof CommunityDetectInputSchema>
 
 export const ModularityInputSchema = GraphInputBaseSchema.extend({
   community_column: z.string().optional(),
-  max_iterations: z.number().int().min(1).max(100).default(15),
+  max_iterations: z.number().int().min(1).max(100).default(100),
 })
 
 export type ModularityInput = z.infer<typeof ModularityInputSchema>

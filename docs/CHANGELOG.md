@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0-next.7] - Unreleased
+
+DuckDB is unchanged (`v2.0.1`).
+
+### Fixed
+
+- **`graph.community_detect`** spread the smallest node id to every neighbour, which gives the connected components of the graph. It now runs Louvain in memory on the relations that DuckDB filtered and merged: same input, same result every time, each community named after its smallest node id as before. Like every method based on modularity, it may join small groups in a large graph.
+- **`graph.modularity`** summed the expected share over existing relations only, and took the total from the whole edge table, outside the `filter`. Two groups of 5 joined by one relation: 0.262 before, 0.452 now (exact value). One single community: 0.286 before, 0 now.
+- **`graph.weighted_path`**: `cheapest` extended one node per hop, so a target two relations away was missed when the source had more neighbours than `max_hops`. All reached nodes are now extended at each hop. A path never goes through the same node twice. Without `weight_column`, every relation weighs 1 instead of failing. `cumulative_weight` is filled for every step, not only the last one.
+- Node ids with an apostrophe no longer break paths and modularity, and ids with a comma no longer split a path. `community_column` must be a plain column name, like the other columns.
+
+### Changed
+
+- `graph.community_detect` returns `algorithm: 'louvain'` instead of `'label_propagation'`.
+- `max_iterations` of `graph.community_detect` and `graph.modularity` counts passes over the nodes and defaults to 100 instead of 15.
+- `graph.modularity` counts a node without community as a community of its own.
+
+### Validation (macOS arm64, DuckDB `v2.0.1`)
+
+`graph-known-results.test.ts` compares the tools with results known in advance: invented groups, Zachary's karate club (0.3715 for the real split) and an exhaustive search of paths. 50,000 nodes and 200,000 relations: communities in 0.5 s, paths in 0.1 s.
+
 ## [2.0.0-next.6] - 2026-12-23
 
 Pre-release under the npm `next` tag. DuckDB is unchanged (`v2.0.1`).

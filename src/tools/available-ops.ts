@@ -86,7 +86,7 @@ export const AVAILABLE_OPS: readonly AvailableOp[] = [
   {
     name: 'graph.community_detect',
     family: 'graph',
-    description: 'Label-propagation community detection (directed or undirected).',
+    description: 'Louvain community detection (directed or undirected).',
     costClass: 'medium',
     inputs: [
       'node_table',
@@ -120,7 +120,7 @@ export const AVAILABLE_OPS: readonly AvailableOp[] = [
     name: 'graph.weighted_path',
     family: 'graph',
     description:
-      'Find paths via strongest (BFS multiplicative), cheapest (Bellman-Ford) or combined modes.',
+      'Find paths: strongest (product of weights), cheapest (sum of 1 - weight) or combined (sum of weights).',
     costClass: 'medium',
     inputs: [
       'node_table',
