@@ -74,7 +74,7 @@ async function loadGraph(
   }
 }
 
-/** A pass that raises modularity by less than this ends the level. */
+/** A pass that raises modularity by no more than this ends the level. */
 const MIN_GAIN = 1e-3
 
 /**
@@ -149,7 +149,7 @@ function louvain(
           moved = true
         }
       }
-      settled = gained < MIN_GAIN * graph.total
+      settled = gained <= MIN_GAIN * graph.total
     }
 
     // Merge each community into one node for the next level.

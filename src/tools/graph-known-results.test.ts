@@ -110,6 +110,15 @@ describe('graph tools: results known in advance', () => {
       expect(groups(result)).toEqual([LEFT, ['alone'], RIGHT])
     })
 
+    it('settles at once when no relation is left', async () => {
+      await add(TWO_GROUPS)
+      await duckdb.executeQuery('DELETE FROM e')
+      const result = await handleCommunityDetect(base, duckdb)
+
+      expect(result).toMatchObject({ num_communities: 10, iterations_used: 1, converged: true })
+      expect((await handleModularity(base, duckdb)).modularity).toBe(0)
+    })
+
     it('stays inside the filter', async () => {
       await add(TWO_GROUPS)
       // In the other space, relations tie the two groups together.
