@@ -1,6 +1,6 @@
 # Changelog
 
-## [2.0.0-next.7] (unreleased) — pre-release
+## [2.0.0-next.7] (2026-12-25) — pre-release
 
 Correct results for three graph tools. Users who read communities, modularity or weighted paths should upgrade.
 
